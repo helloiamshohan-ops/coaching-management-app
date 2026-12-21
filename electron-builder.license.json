@@ -1,0 +1,30 @@
+{
+  "appId": "com.shohankhan.merqo.cm.license",
+  "productName": "MERQO CM License Generator",
+  "directories": {
+    "output": "release-license"
+  },
+  "extraMetadata": {
+    "main": "dist-electron/main/license-index.js"
+  },
+  "files": [
+    "dist/**",
+    "dist-electron/**",
+    "package.json"
+  ],
+  "publish": null,
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "portable": {
+    "artifactName": "MERQO-CM-License-Generator-${version}.exe"
+  }
+}

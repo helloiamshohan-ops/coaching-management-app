@@ -1,0 +1,32 @@
+{
+  "appId": "com.shohankhan.merqo.cm.demo",
+  "productName": "MERQO CM Demo",
+  "directories": {
+    "output": "release-demo"
+  },
+  "extraMetadata": {
+    "name": "merqo-cm-demo",
+    "productName": "MERQO CM Demo",
+    "merqoCmDemo": true
+  },
+  "files": [
+    "dist/**",
+    "dist-electron/**",
+    "package.json"
+  ],
+  "publish": null,
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "portable": {
+    "artifactName": "MERQO-CM-Demo-${version}.exe"
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "name": "merqo-coaching-management-suite",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "description": "MERQO Coaching Management Suite (MERQO CM) — offline Windows coaching/institute management for Bangladesh. A Product Of MERQO Online. Developer: Shohan Khan <helloiamshohan@gmail.com>.",
+  "author": "Shohan Khan <helloiamshohan@gmail.com>",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run build:renderer && npm run build:electron",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "lint": "npm run typecheck",
+    "test": "vitest run",
+    "start": "npm run build && electron .",
+    "icon": "node scripts/make-icon.mjs",
+    "dist:win": "npm run icon && npm run build && electron-builder --win --x64 --publish never",
+    "dist:demo:win": "npm run icon && npm run build && electron-builder --win --x64 --publish never --config electron-builder.demo.json",
+    "dist:license:win": "npm run icon && npm run build && electron-builder --win --x64 --publish never --config electron-builder.license.json"
+  },
+  "dependencies": {
+    "@fontsource/hind-siliguri": "^5.3.1",
+    "@fontsource/playfair-display": "^5.3.1",
+    "@fontsource/source-serif-4": "^5.3.2",
+    "lucide-react": "^1.94.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "com.shohankhan.merqo.cm",
+    "productName": "MERQO Coaching Management Suite",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "publish": null,
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MERQO Coaching Management Suite",
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerHeader": "build/installerHeader.bmp",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/uninstallerSidebar.bmp"
+    },
+    "portable": {
+      "artifactName": "MERQO-CM-Portable-${version}.exe"
+    }
+  }
+}

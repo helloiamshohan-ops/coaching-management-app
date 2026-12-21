@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-electron/
+design-shots/
+*.log
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+build/icon.ico
+build/icon.png
+build/icon.bmp
+release/
+*.exe
