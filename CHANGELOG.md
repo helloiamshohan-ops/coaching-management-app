@@ -29,7 +29,7 @@ First owner-test build. Not yet production-verified for sale.
   question paper, answer sheet, protected answer key, admit card, marksheet,
   merit list, salary slip, certificates. Bengali/English with Bengali digits
   in বাংলা mode; no ID cards.
-- Bengali/English UI (Hind Siliguri), light/dark themes, collapsible
+- Bengali/English UI (Hind Siliguri), light-only premium theme, collapsible
   navigation, institute identity in the sidebar, Merqo CM lockup in footer.
 - Users and role-based permissions (fail-closed, server-side), audit log.
 - LAN host mode on port 47822 for multi-PC office use.
