@@ -10,7 +10,9 @@ import {
   NotebookPen, FolderOpen, FileText, Scale, Receipt, Landmark, Banknote,
   HandCoins, Award, Megaphone, CalendarDays, BookCopy, BookmarkCheck,
   MonitorPlay, ScrollText, Briefcase, Presentation, Shapes,
-  MessageSquare, ScanBarcode, TrendingUp, LayoutGrid,
+  MessageSquare, ScanBarcode, TrendingUp, LayoutGrid, Repeat, PiggyBank,
+  Ticket, Share2, ArrowLeftRight, TicketCheck, ReceiptText, Store,
+  ShoppingCart, BadgePercent, CircleHelp, UserCheck, FileSearch,
   type LucideIcon,
 } from 'lucide-react';
 import { ApiError, bridgeAvailable, call, callAny, listEntity, rowLabel, setToken, getToken, type Row } from './api';
@@ -21,6 +23,7 @@ import Dashboard from './pages/Dashboard';
 import Admin from './pages/Admin';
 import { AttendanceGrid, MarksEntry, McqRunner, FeeCollection, RoutineGrid, Reports, PrintStudio } from './pages/Special';
 import { GuardianHub, ProgressReportPage, ExamDay, AcademicHub, AdmissionInsights, FinancePlans, OperationsHub, DataHealth } from './pages/GapPages';
+import { GrowthHub } from './pages/GrowthPages';
 import { Ctx, ToastHost, entityByKey, entityLabel, clearRefCache } from './components/ui';
 import { MerqoLockup, MerqoMark, BusinessLogo, businessInitials } from './components/brand';
 
@@ -34,11 +37,14 @@ const NAV: NavGroup[] = [
     items: [{ page: 'dashboard', labelKey: 'dashboard', icon: LayoutDashboard }] },
   { module: 'admission', labelKey: 'admission',
     items: [ent('enquiries', ClipboardList), ent('enrollments', UserPlus), ent('waitlist', ListChecks),
+      ent('coupons', Ticket), ent('referrals', Share2), ent('trialClasses', MonitorPlay),
+      ent('batchTransfers', ArrowLeftRight),
       { page: 'admissionInsights', labelKey: 'enquiryFunnel', icon: BarChart3 },
       { page: 'feeCollection', labelKey: 'feeCollection', icon: Wallet }] },
   { module: 'people', labelKey: 'people',
     items: [ent('students', GraduationCap), ent('teachers', Presentation),
       ent('staff', Briefcase), ent('guardians', HeartHandshake), ent('leave', CalendarClock),
+      ent('leaveAllocations', CalendarDays),
       ent('alumni', Award)] },
   { module: 'academic', labelKey: 'academic',
     items: [ent('courses', BookOpen), ent('subjects', BookMarked), ent('chapters', ListChecks),
@@ -48,6 +54,8 @@ const NAV: NavGroup[] = [
       ent('sessions', CalendarClock), ent('departments', Building2), ent('levels', Layers),
       ent('classrooms', DoorOpen), ent('assignments', NotebookPen), ent('submissions', FileCheck2),
       ent('materials', FolderOpen), ent('classDiary', NotebookPen),
+      ent('achievementBadges', Award), ent('feedbackResponses', MessageSquare),
+      ent('doubtTickets', CircleHelp),
       { page: 'progressReport', labelKey: 'progressReport', icon: TrendingUp },
       { page: 'academicHub', labelKey: 'substitutionPlanner', icon: CalendarClock }] },
   { module: 'exam', labelKey: 'exam',
@@ -55,20 +63,25 @@ const NAV: NavGroup[] = [
       { page: 'marksEntry', labelKey: 'marksEntry', icon: PenLine }, ent('marks', BarChart3),
       ent('questions', Shapes), ent('papers', FileText), ent('mcqTests', MonitorPlay),
       { page: 'mcqRunner', labelKey: 'mcqRunner', icon: Timer }, ent('mcqAttempts', ClipboardList),
-      ent('gradeScales', Scale), { page: 'examDay', labelKey: 'examDay', icon: ScanBarcode }] },
+      ent('gradeScales', Scale), ent('recheckRequests', FileSearch),
+      { page: 'examDay', labelKey: 'examDay', icon: ScanBarcode }] },
   { module: 'finance', labelKey: 'finance',
     items: [{ page: 'feeCollection', labelKey: 'feeCollection', icon: Wallet },
       ent('feeStructures', Receipt), ent('invoices', ScrollText), ent('payments', HandCoins),
       ent('accounts', Landmark), ent('expenses', Banknote), ent('payroll', Users),
       { page: 'financePlans', labelKey: 'installments', icon: HandCoins },
-      ent('scholarships', Award)] },
+      ent('scholarships', Award), ent('recurringExpenses', Repeat), ent('budgets', PiggyBank),
+      ent('couponRedemptions', TicketCheck), ent('cheques', ReceiptText),
+      ent('vendors', Store), ent('purchaseOrders', ShoppingCart),
+      ent('discountApprovals', BadgePercent)] },
   { module: 'library', labelKey: 'library',
     items: [ent('books', BookCopy), ent('bookIssues', BookmarkCheck)] },
   { module: 'admin', labelKey: 'admin',
     items: [ent('institutes', Building2), ent('branches', Layers), ent('certificates', Award),
-      ent('notices', Megaphone), ent('events', CalendarDays),
+      ent('notices', Megaphone), ent('events', CalendarDays), ent('visitors', UserCheck),
       { page: 'guardianHub', labelKey: 'guardianHub', icon: MessageSquare },
       { page: 'operationsHub', labelKey: 'operationsHub', icon: LayoutGrid },
+      { page: 'growthHub', labelKey: 'growthHub', icon: TrendingUp },
       { page: 'dataHealth', labelKey: 'dataHealth', icon: ShieldCheck },
       { page: 'printStudio', labelKey: 'printStudio', icon: Printer }] },
   { module: 'reports', labelKey: 'reports',
@@ -77,11 +90,12 @@ const NAV: NavGroup[] = [
     items: [{ page: 'settings', labelKey: 'settings', icon: SettingsIcon }] },
 ];
 
-type Phase = 'loading' | 'bridge-error' | 'setup' | 'activation' | 'login' | 'app';
+type Phase = 'loading' | 'bridge-error' | 'boot-error' | 'setup' | 'activation' | 'login' | 'app';
 
 export default function App() {
   const ctx = useLang(); const { t, lang, setLang } = ctx;
   const [phase, setPhase] = useState<Phase>('loading');
+  const [bootError, setBootError] = useState('');
   const [status, setStatus] = useState<Row>({});
   const [me, setMe] = useState<Row>({});
   const [page, setPage] = useState('dashboard');
@@ -114,6 +128,8 @@ export default function App() {
   const [searching, setSearching] = useState(false);
   const searchTimer = useRef<any>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
+  const searchSeq = useRef(0);
+  const [pendingSearch, setPendingSearch] = useState<{ page: string; q: string }>({ page: '', q: '' });
 
   const toast = useCallback((msg: string, kind: 'ok' | 'err' = 'ok') => {
     const id = Date.now() + Math.random();
@@ -176,11 +192,20 @@ export default function App() {
     if (role.includes('admin') || role.includes('owner') || role.includes('super')) return true;
     try {
       const p = typeof perms === 'string' ? JSON.parse(perms) : perms;
-      if (Array.isArray(p)) return p.includes('*') || p.includes(`${module}:*`) || p.includes(`${module}:${action}`)
-        || p.includes(`${module}.${action}`) || p.includes(module);
-      const list = p[module] ?? p['*'];
-      if (!list) return false;
-      return list.includes('*') || list.includes(action) || list.includes('manage') || list.includes('view');
+      if (Array.isArray(p)) return p.includes('*') || p.includes(`${module}:*`)
+        || p.includes(`${module}:manage`) || p.includes(`${module}:${action}`)
+        || p.includes(`${module}.${action}`)
+        || (action === 'view' && p.includes(module));
+      const entry = p[module] ?? p['*'];
+      if (!entry) return false;
+      if (entry === true) return true;
+      const list = Array.isArray(entry) ? entry
+        : typeof entry === 'object'
+          ? Object.keys(entry).filter(k => entry[k] === true) : [];
+      // 'view' alone never grants create/edit/delete (server is fail-closed;
+      // the UI must not offer buttons that can only fail).
+      return list.includes('*') || list.includes(action) || list.includes('manage')
+        || (action === 'view' && list.length > 0);
     } catch { return true; }
   }, [me]);
 
@@ -217,7 +242,7 @@ export default function App() {
       setPhase('login');
     } catch (e: any) {
       if (e instanceof ApiError && e.code === 'BRIDGE_UNAVAILABLE') setPhase('bridge-error');
-      else { toast(e.message || t('error'), 'err'); setPhase('login'); }
+      else { setBootError(e.message || t('error')); setPhase('boot-error'); }
     }
   }, []); // eslint-disable-line
 
@@ -235,11 +260,13 @@ export default function App() {
     } catch { /* keep current */ }
   }, []);
 
-  const nav = useCallback((p: string) => { setPage(p); setRailTip(null); }, []);
+  const nav = useCallback((p: string) => { setPendingSearch({ page: '', q: '' }); setPage(p); setRailTip(null); }, []);
 
   const logout = async () => {
     try { await call('auth.logout', {}); } catch { /* session gone */ }
-    setToken(null); setMe({}); clearRefCache(); setPhase('login');
+    setToken(null); setMe({}); clearRefCache();
+    setPage('dashboard'); setSearchQ(''); setSearchResults([]); setSearchOpen(false);
+    setPaletteOpen(false); setPhase('login');
   };
 
   const runSearch = (q: string) => {
@@ -247,6 +274,7 @@ export default function App() {
     clearTimeout(searchTimer.current);
     if (!q.trim()) { setSearchResults([]); setSearchOpen(false); return; }
     setSearchOpen(true); setSearching(true);
+    const seq = ++searchSeq.current;
     searchTimer.current = setTimeout(async () => {
       try {
         let results: Row[] = [];
@@ -270,9 +298,10 @@ export default function App() {
           }));
           results = found.flat();
         }
+        if (seq !== searchSeq.current) return;
         setSearchResults(results.slice(0, 20));
-      } catch { setSearchResults([]); }
-      setSearching(false);
+      } catch { if (seq === searchSeq.current) setSearchResults([]); }
+      if (seq === searchSeq.current) setSearching(false);
     }, 300);
   };
 
@@ -296,6 +325,11 @@ export default function App() {
     demo, readOnly: demo,
   }), [me, institute, status, nav, toast, can, refreshStatus, modules, demo]);
 
+  useEffect(() => {
+    if (!paletteOpen) return;
+    document.querySelector('.palette-item.active')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [paletteIdx, paletteOpen]);
   if (phase === 'loading') {
     return (
       <div className="auth">
@@ -315,6 +349,18 @@ export default function App() {
         <p className="auth-sub">{t('bridgeErrorSub')}</p>
         <div className="banner warn"><AlertTriangle size={16} />
           <span className="grow">{t('bridgeErrorSub')}</span></div>
+        <button className="btn primary" onClick={bootstrap}>{t('retry')}</button>
+        <ToastHost toasts={toasts} />
+      </AuthLayout>
+    );
+  }
+  if (phase === 'boot-error') {
+    return (
+      <AuthLayout tagline={t('tagline')}>
+        <div className="page-eyebrow">{t('appName')}</div>
+        <h1>{t('error')}</h1>
+        <div className="banner warn"><AlertTriangle size={16} />
+          <span className="grow">{bootError}</span></div>
         <button className="btn primary" onClick={bootstrap}>{t('retry')}</button>
         <ToastHost toasts={toasts} />
       </AuthLayout>
@@ -348,11 +394,13 @@ export default function App() {
       case 'admissionInsights': return <AdmissionInsights />;
       case 'financePlans': return <FinancePlans />;
       case 'operationsHub': return <OperationsHub />;
+      case 'growthHub': return <GrowthHub />;
       case 'dataHealth': return <DataHealth />;
       case 'settings': return <Admin />;
       default: {
         const e = entityByKey(page);
-        return e ? <CrudPage key={e.key} entity={e} /> : <Dashboard />;
+        return e ? <CrudPage key={e.key} entity={e}
+          initialSearch={pendingSearch.page === e.key ? pendingSearch.q : ''} /> : <Dashboard />;
       }
     }
   };
@@ -399,9 +447,10 @@ export default function App() {
       { id: 'action:nav', label: collapsed ? t('expand') : t('collapse'),
         group: t('commandPalette'), icon: collapsed ? PanelLeftOpen : PanelLeftClose,
         run: toggleCollapsed },
-      { id: 'action:logout', label: t('logout'), group: t('profile'),
-        icon: LogOut, run: () => { void logout(); } },
     );
+    // Demo is a no-login session: no Sign Out anywhere (topbar/palette).
+    if (!demo) out.push({ id: 'action:logout', label: t('logout'), group: t('profile'),
+      icon: LogOut, run: () => { void logout(); } });
     const q = paletteQ.trim().toLowerCase();
     return q ? out.filter(c => c.label.toLowerCase().includes(q)
       || c.group.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : out;
@@ -434,7 +483,9 @@ export default function App() {
                 <b title={instituteName}>{instituteName}</b>
                 <span className="biz-brand-sub"
                   title={`${greeting}${me?.name || me?.username ? `, ${me.name ?? me.username}` : ''}`}>
-                  {greeting}{me?.name || me?.username ? `, ${me.name ?? me.username}` : ''}
+                  <span className="greet-line">{greeting}{me?.name || me?.username ? ',' : ''}</span>
+                  {(me?.name || me?.username) && (
+                    <span className="greet-name">{me.name ?? me.username}</span>)}
                 </span>
               </div>
             )}
@@ -512,12 +563,10 @@ export default function App() {
         <div className="main">
           <header className="topbar">
             <div className="top-context">
-              <nav className="breadcrumbs top-crumbs" aria-label="Breadcrumb">
+              <nav className="breadcrumbs top-crumbs" aria-label={lang === 'bn' ? 'অবস্থান' : 'Breadcrumb'}>
                 <span className="crumb">{activeGroup ? groupLabel(activeGroup) : overviewLabel}</span>
                 <ChevronRight size={12} style={{ flex: 'none' }} />
-                <span className="crumb crumb-current">{pageTitle}</span>
-                <span className="crumb-sep crumb-business-sep">·</span>
-                <span className="crumb crumb-business" title={instituteName}>{instituteName}</span>
+                <span className="crumb crumb-current" title={pageTitle}>{pageTitle}</span>
               </nav>
             </div>
             <div className="search grow topbar-search" ref={searchBoxRef}>
@@ -525,7 +574,15 @@ export default function App() {
               <input id="global-search" placeholder={t('searchAll')} value={searchQ} aria-label={t('searchAll')}
                 onChange={e => runSearch(e.target.value)}
                 onFocus={() => { if (searchQ) setSearchOpen(true); }}
-                onKeyDown={e => { if (e.key === 'Escape') setSearchOpen(false); }} />
+                onKeyDown={e => {
+                  if (e.key === 'Escape') setSearchOpen(false);
+                  else if (e.key === 'Enter' && searchResults.length) {
+                    const r = searchResults[0];
+                    const ent = entityByKey(r._entity ?? r.entity ?? r.type ?? '');
+                    if (ent) { setPendingSearch({ page: ent.key, q: searchQ.trim() }); setPage(ent.key); }
+                    setSearchOpen(false); setSearchQ('');
+                  }
+                }} />
               <span className="kbd">Ctrl K</span>
               {searchOpen && (
                 <div className="search-menu">
@@ -535,7 +592,7 @@ export default function App() {
                       const e = entityByKey(r._entity ?? r.entity ?? r.type ?? '');
                       return (
                         <button key={i} className="search-item" onClick={() => {
-                          if (e) nav(e.key);
+                          if (e) { setPendingSearch({ page: e.key, q: searchQ.trim() }); setPage(e.key); }
                           setSearchOpen(false); setSearchQ('');
                         }}>
                           <span>{r.name ?? r.title ?? rowLabel(r)}</span>
@@ -563,8 +620,10 @@ export default function App() {
                 <div className="u-role">{roleName}</div>
               </div>
             </div>
-            <button className="btn topbar-logout" onClick={logout} title={t('logout')}>
-              <LogOut size={15} /> <span className="logout-lbl">{t('logout')}</span></button>
+            {!demo && (
+              <button className="btn topbar-logout" onClick={logout} title={t('logout')}>
+                <LogOut size={15} /> <span className="logout-lbl">{t('logout')}</span></button>
+            )}
           </header>
 
           {demo && (
@@ -577,7 +636,7 @@ export default function App() {
             <div className="page-enter" key={page}>{renderPage()}</div>
           </main>
           <footer className="app-footer">
-            <span>Merqo CM · {t('appName')}</span>
+            <span title={instituteName}>{instituteName}</span>
             <span>{t('productOf')} · Shohan Khan · merqoonline@gmail.com</span>
           </footer>
         </div>
@@ -843,7 +902,8 @@ function ActivationScreen({ status, toast, onDone }: any) {
           <span>{t('deviceToken')}</span>
           <code>{deviceToken}</code>
           <button type="button" className="btn outline sm" onClick={async () => {
-            try { await navigator.clipboard.writeText(String(deviceToken)); toast(t('copied')); } catch { /* ignore */ }
+            try { await navigator.clipboard.writeText(String(deviceToken)); toast(t('copied')); }
+            catch { toast(t('error'), 'err'); }
           }}><Copy size={14} />{t('copy')}</button>
           <small>{t('deviceTokenHint')}</small>
         </div>

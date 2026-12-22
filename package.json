@@ -1,9 +1,9 @@
 {
   "name": "merqo-coaching-management-suite",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "license": "UNLICENSED",
-  "description": "MERQO Coaching Management Suite (MERQO CM) — offline Windows coaching/institute management for Bangladesh. A Product Of MERQO Online. Developer: Shohan Khan <helloiamshohan@gmail.com>.",
+  "description": "MERQO Coaching Management Suite (MERQO CM) \u2014 offline Windows coaching/institute management for Bangladesh. A Product Of MERQO Online. Developer: Shohan Khan <helloiamshohan@gmail.com>.",
   "author": "Shohan Khan <helloiamshohan@gmail.com>",
   "main": "dist-electron/main/index.js",
   "scripts": {

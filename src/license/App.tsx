@@ -117,18 +117,18 @@ export default function App() {
   });
   const unlock = () => run(async () => {
     setStatus(await invoke<KeyStatus>('key.unlock', { passphrase: pass }));
-    setPass(''); notify(t('unlocked'));
+    setPass(''); notify(t('unlocked')); load();
   });
   const lock = () => run(async () => {
     setStatus(await invoke<KeyStatus>('key.lock'));
-    setGenerated(null); notify(t('locked'));
+    setGenerated(null); setHistory([]); notify(t('locked'));
   });
   const newId = () => run(async () => {
     const r: any = await invokeAny(['institute.newId', 'business.newId', 'license.newId']);
     setForm(f => ({ ...f, instituteId: r?.instituteId ?? r?.businessId ?? r?.id ?? '' }));
   });
   const issue = () => run(async () => {
-    if (!form.instituteName.trim() || !form.deviceToken.trim()
+    if (!form.instituteName.trim() || !form.ownerName.trim() || !form.deviceToken.trim()
       || (form.type === 'term' && !form.expiresAt)) throw new Error(t('required'));
     const r: any = await invokeAny(['license.generate', 'license.issue'], {
       instituteName: form.instituteName.trim(), businessName: form.instituteName.trim(),
@@ -149,8 +149,12 @@ export default function App() {
     setValidateResult(r);
   });
   const importKey = (file: File) => run(async () => {
+    // Replacing the signing key is destructive: confirm first, and tell the
+    // backend the replacement was confirmed (it refuses otherwise).
+    const confirmReplace = !!status?.hasKey;
+    if (confirmReplace && !window.confirm(t('importReplace'))) return;
     const content = await file.text().catch(() => '');
-    const r: any = await invokeAny(['key.import'], { path: (file as any).path ?? file.name, name: file.name, content });
+    const r: any = await invokeAny(['key.import'], { path: (file as any).path ?? file.name, name: file.name, content, confirmReplace });
     if (r && typeof r === 'object' && 'hasKey' in r) setStatus(r);
     notify(t('hasKey')); load();
   });
@@ -261,7 +265,7 @@ export default function App() {
             <label className="form-field"><span>{t('instituteName')} *</span>
               <input className="input" value={form.instituteName}
                 onChange={e => setForm({ ...form, instituteName: e.target.value })} /></label>
-            <label className="form-field"><span>{t('ownerName')}</span>
+            <label className="form-field"><span>{t('ownerName')} *</span>
               <input className="input" value={form.ownerName}
                 onChange={e => setForm({ ...form, ownerName: e.target.value })} /></label>
             <label className="form-field"><span>{t('instituteId')}</span>
@@ -343,7 +347,8 @@ export default function App() {
             <input className="input" placeholder={t('searchHistory')} value={historyQ}
               onChange={e => setHistoryQ(e.target.value)} />
           </div>
-          {filteredHistory.length === 0 ? <p className="muted">{t('noHistory')}</p> : (
+          {!status?.unlocked ? <p className="muted">{t('historyLocked')}</p>
+          : filteredHistory.length === 0 ? <p className="muted">{t('noHistory')}</p> : (
             <div className="table-scroll"><table className="table">
               <thead><tr>
                 <th>{t('instituteName')}</th><th>{t('ownerName')}</th><th>{t('type')}</th>

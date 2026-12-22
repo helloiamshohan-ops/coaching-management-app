@@ -20,7 +20,7 @@ export const ABOUT = {
   tagline: 'Offline coaching & institute management for Bangladesh',
   // Same light premium design system as MERQO ES: emerald / teal / gold,
   // Ascending Ribbon logo (build/icon.svg).
-  palette: { emerald: '#064E3B', deepEmerald: '#032E22', teal: '#0E9F8A', gold: '#E3B93E', goldDark: '#8A6D1A' },
+  palette: { emerald: '#232a63', deepEmerald: '#032E22', teal: '#4653c7', gold: '#E3B93E', goldDark: '#8A6D1A' },
 } as const;
 export const BRAND_COLORS = ABOUT.palette;
 export const LAN_PORT = 47822;

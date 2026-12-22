@@ -1,5 +1,9 @@
 // Seed data: system roles + realistic Bangladeshi demo institute (sample data,
 // clearly labelled). Dates are relative to today so dashboards look alive.
+// Demo builds additionally ROLL the sample dates forward on every launch
+// (refreshDemoToday): a demo DB seeded days ago must still open on a rich
+// "Today" — collected fees, attendance, classes, exam, events, enquiries —
+// on any calendar date, including Fridays and month boundaries.
 import { type Db, type Row, id as uuid, nowIso, today, hashPassword, tx } from './db';
 import { SEED_ROLES } from '../shared/permissions';
 import { DEFAULT_MESSAGE_TEMPLATES } from './academic';
@@ -30,6 +34,27 @@ const period = (offsetMonths = 0): string => {
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`;
 };
 const tk = (taka: number): number => Math.round(taka * 100);
+/** Local timestamp on a YYYY-MM-DD date at a wall-clock hour (ISO/UTC stored). */
+const atTime = (date: string, hour: number, minute = 0): string => {
+  const [y, m, dd] = date.split('-').map(Number);
+  return new Date(y, m - 1, dd, hour, minute).toISOString();
+};
+/** Offset date clamped so it never crosses into the previous month. */
+const dInMonth = (offsetDays: number): string => {
+  const now = new Date();
+  return d(Math.max(offsetDays, -(now.getDate() - 1)));
+};
+/** Payment day offsets by student index: six collections land TODAY (spread
+ *  across the day for the intraday chart), the rest trail over the past week
+ *  so 7d/30d/month ranges are alive too. Unpaid indices (4,9,14,19) absent. */
+const PAYMENT_OFFSET: Record<number, number> = {
+  0: 0, 1: 0, 2: 0, 3: -1, 5: 0, 6: 0, 7: 0, 8: -1, 10: -1, 11: -1,
+  12: -2, 13: -2, 15: -2, 16: -3, 17: -3, 18: -5, 20: -5, 21: -7,
+};
+const PAYMENT_HOUR: Record<number, number> = {
+  0: 9, 1: 10, 2: 11, 3: 12, 5: 13, 6: 15, 7: 17, 8: 10, 10: 12, 11: 16,
+  12: 10, 13: 14, 15: 17, 16: 11, 17: 15, 18: 12, 20: 16, 21: 10,
+};
 
 const STUDENT_NAMES = [
   'Ariful Islam', 'Fatema Akter', 'Tanvir Hasan', 'Nusrat Jahan', 'Mehedi Hasan',
@@ -61,7 +86,13 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
     stockMoves: 'stock_moves', transportRoutes: 'transport_routes',
     transportAssignments: 'transport_assignments', hostelRooms: 'hostel_rooms',
     hostelAllocations: 'hostel_allocations', studentNotes: 'student_notes',
-    studentDocuments: 'student_documents', modelTestRegistrations: 'model_test_registrations' };
+    studentDocuments: 'student_documents', modelTestRegistrations: 'model_test_registrations',
+    couponRedemptions: 'coupon_redemptions', trialClasses: 'trial_classes',
+    feedbackResponses: 'feedback_responses', doubtTickets: 'doubt_tickets',
+    batchTransfers: 'batch_transfers', purchaseOrders: 'purchase_orders',
+    leaveAllocations: 'leave_allocations', discountApprovals: 'discount_approvals',
+    recheckRequests: 'recheck_requests', recurringExpenses: 'recurring_expenses',
+    achievementBadges: 'achievement_badges' };
   const ins = (entityKey: string, row: Row): string => {
     const table = TABLE[entityKey] ?? entityKey;
     const r: Row = { id: row.id ?? uuid(), institute_id: instituteId, created_at: now, updated_at: now, ...row };
@@ -177,6 +208,14 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       ins('routines', { id: `${P}rou2-${i}`, batch_id: batches['ssc-a'], subject_id: [subjects.math, subjects.eng, subjects.ict][i % 3],
         teacher_id: teachers[2 + (i % 3)], room_id: rooms[1], day, start_time: '18:00', end_time: '19:30', kind: 'Regular', status: 'Scheduled' });
     });
+    // Friday special classes: every weekday, Friday included, has classes
+    // today — the dashboard must never open on "no classes" in the demo.
+    ins('routines', { id: `${P}rou-fri-1`, batch_id: batches['hsc-a'], subject_id: subjects.phy,
+      teacher_id: teachers[0], room_id: rooms[0], day: 'Friday', start_time: '10:00', end_time: '11:30', kind: 'Special', status: 'Scheduled' });
+    ins('routines', { id: `${P}rou-fri-2`, batch_id: batches['ssc-a'], subject_id: subjects.math,
+      teacher_id: teachers[2], room_id: rooms[1], day: 'Friday', start_time: '15:00', end_time: '16:30', kind: 'Special', status: 'Scheduled' });
+    ins('routines', { id: `${P}rou-fri-3`, batch_id: batches['ielts-a'], subject_id: subjects.eng,
+      teacher_id: teachers[4], room_id: rooms[3], day: 'Friday', start_time: '17:00', end_time: '18:30', kind: 'Special', status: 'Scheduled' });
     for (let back = 6; back >= 0; back--) {
       students.slice(0, 20).forEach((studentId, i) => {
         ins('attendance', { id: `${P}att-${back}-${i}`, person_type: 'Student', person_id: studentId,
@@ -185,13 +224,17 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       });
     }
     ins('leave', { id: `${P}lv-1`, person_type: 'Teacher', person_id: teachers[3], leave_type: 'Sick',
-      from_date: d(2), to_date: d(3), status: 'Pending', notes: 'Sample leave request' });
+      from_date: d(1), to_date: d(2), status: 'Pending', notes: 'Sample leave request' });
     const exam = ins('exams', { id: `${P}exm-1`, name: 'HSC Physics Monthly Test', exam_type: 'Monthly Test',
       course_id: courses.hsc, batch_id: batches['hsc-a'], subject_id: subjects.phy, date: d(-5),
       start_time: '16:00', duration_min: 60, full_marks: 50, pass_marks: 20, negative_mark: 0.25,
       room_id: rooms[0], invigilator: teacherDefs[0][0], status: 'Result Published' });
+    ins('exams', { id: `${P}exm-today`, name: 'HSC Chemistry Weekly Test', exam_type: 'Weekly Test',
+      course_id: courses.hsc, batch_id: batches['hsc-b'], subject_id: subjects.chem, date: today(),
+      start_time: '16:00', duration_min: 60, full_marks: 50, pass_marks: 20, negative_mark: 0.25,
+      room_id: rooms[1], invigilator: teacherDefs[1][0], status: 'Scheduled' });
     ins('exams', { id: `${P}exm-2`, name: 'SSC Model Test 1', exam_type: 'Model Test', course_id: courses.ssc,
-      batch_id: batches['ssc-a'], subject_id: subjects.math, date: d(6), start_time: '10:00',
+      batch_id: batches['ssc-a'], subject_id: subjects.math, date: d(3), start_time: '10:00',
       duration_min: 120, full_marks: 100, pass_marks: 33, room_id: rooms[1], status: 'Scheduled' });
     students.slice(0, 14).forEach((studentId, i) => {
       ins('marks', { id: `${P}mrk-${i}`, exam_id: exam, student_id: studentId,
@@ -248,16 +291,24 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       // Paid never exceeds the net billed amount (D-13): a discounted
       // full-payer pays the discounted net, not the gross amount.
       const paid = i % 5 === 4 ? 0 : i % 5 === 3 ? Math.floor(net / 2) : net;
+      // Invoices issued across this month (several today) so Billed is
+      // non-zero in the Today range as well as This month.
+      const issuedOn = i < 8 ? today() : dInMonth(-(1 + (i % 6)));
       const invoiceId = ins('invoices', { id: `${P}inv-${i}`, invoice_no: `INV-${period()}-${String(i + 1).padStart(4, '0')}`,
         student_id: studentId, enrollment_id: enrollments[i], category: 'Monthly Tuition', period: period(),
         amount, discount, fine: 0, paid, due_date: `${period()}-10`,
-        branch_id: branchMain, status: paid === 0 ? 'Unpaid' : paid < net ? 'Partial' : 'Paid' });
+        branch_id: branchMain, status: paid === 0 ? 'Unpaid' : paid < net ? 'Partial' : 'Paid',
+        created_at: atTime(issuedOn, 9 + (i % 8), (i * 7) % 60),
+        updated_at: atTime(issuedOn, 9 + (i % 8), (i * 7) % 60) });
       if (paid > 0) {
         receipt++;
+        const payDate = d(PAYMENT_OFFSET[i] ?? -1);
         ins('payments', { id: `${P}pay-${i}`, receipt_no: `RCPT-${String(receipt).padStart(5, '0')}`,
           student_id: studentId, invoice_id: invoiceId, amount: paid, method: methods[i % 4],
-          account_id: accounts[['cash', 'bkash', 'bank', 'nagad'][i % 4]], date: d(-(i % 9)),
-          reference: i % 4 === 1 ? `TXN${880000 + i}` : '', status: 'Completed' });
+          account_id: accounts[['cash', 'bkash', 'bank', 'nagad'][i % 4]], date: payDate,
+          reference: i % 4 === 1 ? `TXN${880000 + i}` : '', status: 'Completed',
+          created_at: atTime(payDate, PAYMENT_HOUR[i] ?? 11, (i * 11) % 60),
+          updated_at: atTime(payDate, PAYMENT_HOUR[i] ?? 11, (i * 11) % 60) });
       }
     });
     const expenseDefs: [string, string, number][] = [
@@ -265,10 +316,12 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       ['Internet Bill', 'Internet', 2500], ['Facebook Marketing', 'Marketing', 5000],
       ['Question Printing', 'Printing', 3200],
     ];
+    const expenseOffsets = [null, -2, -4, -1, 0] as const; // rent on month start, printing today
     expenseDefs.forEach(([title, category, amount], i) => {
       ins('expenses', { id: `${P}exp-${i}`, title, kind: 'Expense', category, amount: tk(amount),
         method: i === 0 ? 'Bank' : 'Cash', account_id: i === 0 ? accounts.bank : accounts.cash,
-        branch_id: branchMain, date: d(-3 - i * 2) });
+        branch_id: branchMain,
+        date: expenseOffsets[i] === null ? dInMonth(-31) : dInMonth(expenseOffsets[i]) });
     });
     teachers.forEach((teacherId, i) => {
       const base = tk(teacherDefs[i][3]);
@@ -279,15 +332,15 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
     for (let i = 0; i < 6; i++) {
       ins('enquiries', { id: `${P}enq-${i}`, name: ['Rahim Uddin', 'Sadia Islam', 'Kamal Hossain', 'Tania Akter', 'Shakil Khan', 'Mousumi Das'][i],
         phone: `0151200000${i + 1}`, guardian_phone: `0171200001${i}`, course_id: [courses.hsc, courses.ssc, courses.ielts][i % 3],
-        enquiry_date: d(-i), source: ['Walk-in', 'Facebook', 'Phone', 'Referral'][i % 4],
-        assigned_to: 'Sharmin Nahar', followup_date: d(i + 1), status: enquiryStatuses[i % enquiryStatuses.length] });
+        enquiry_date: d([0, 0, 0, -1, -2, -3][i]), source: ['Walk-in', 'Facebook', 'Phone', 'Referral'][i % 4],
+        assigned_to: 'Sharmin Nahar', followup_date: d([0, 1, 2, 0, 3, 4][i]), status: enquiryStatuses[i % enquiryStatuses.length] });
     }
     const assignment = ins('assignments', { id: `${P}asg-1`, name: 'Physics Chapter 2 Problems', batch_id: batches['hsc-a'],
-      subject_id: subjects.phy, chapter_id: chapters[1], issued: d(-4), deadline: d(3), marks: 20,
+      subject_id: subjects.phy, chapter_id: chapters[1], issued: d(-4), deadline: d(2), marks: 20,
       description: 'Solve problems 1–10 from the chapter exercise.', status: 'Open' });
     students.slice(0, 8).forEach((studentId, i) => {
       ins('submissions', { id: `${P}subm-${i}`, assignment_id: assignment, student_id: studentId,
-        submitted_on: d(-1), score: i < 5 ? 14 + i : 0, status: i < 5 ? 'Evaluated' : 'Submitted' });
+        submitted_on: i < 4 ? today() : d(-1), score: i < 5 ? 14 + i : 0, status: i < 5 ? 'Evaluated' : 'Submitted' });
     });
     ins('materials', { id: `${P}mat-1`, name: 'Physics Vector Notes (PDF)', course_id: courses.hsc,
       batch_id: batches['hsc-a'], subject_id: subjects.phy, kind: 'PDF Notes', file_path: '', notes: 'Sample material entry' });
@@ -303,9 +356,11 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       author: 'S.U. Ahmed', publisher: 'Akshorpatra', category: 'Mathematics', total_copies: 8, available: 8 });
     ins('bookIssues', { id: `${P}bi-1`, book_id: book, person_type: 'Student', person_id: students[1],
       issued_on: d(-6), due_on: d(8), status: 'Issued' });
-    ins('events', { id: `${P}ev-1`, name: 'Parent Meeting — HSC Batch', kind: 'Parent Meeting', date: d(9),
+    ins('events', { id: `${P}ev-today`, name: 'Admission Counselling Day', kind: 'Admission', date: today(),
+      branch_id: branchMain, notes: 'Sample event — walk-in admission counselling all day' });
+    ins('events', { id: `${P}ev-1`, name: 'Parent Meeting — HSC Batch', kind: 'Parent Meeting', date: d(4),
       branch_id: branchMain, notes: 'Sample event' });
-    ins('events', { id: `${P}ev-2`, name: 'Weekly Holiday', kind: 'Holiday', date: d(4), branch_id: branchMain });
+    ins('events', { id: `${P}ev-2`, name: 'Weekly Holiday', kind: 'Holiday', date: d(7), branch_id: branchMain });
 
     // --- Competitor-gap waves 1-3 sample data (copy-only messages, A4-only) ---
     DEFAULT_MESSAGE_TEMPLATES.forEach((t, i) => {
@@ -314,8 +369,8 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
     });
     [4, 9, 14, 19].forEach((si, i) => {
       ins('feeFollowups', { id: `${P}ff-${i}`, student_id: students[si],
-        invoice_id: `${P}inv-${si}`, date: d(-2 - i), channel: ['Call', 'Message Copied', 'Visit', 'Call'][i],
-        promise_date: [d(0), d(-2), d(3), d(5)][i], promised_amount: tk(si < 14 ? 2000 : 1500),
+        invoice_id: `${P}inv-${si}`, date: d([-1, -3, -2, -4][i]), channel: ['Call', 'Message Copied', 'Visit', 'Call'][i],
+        promise_date: [d(0), d(-1), d(2), d(4)][i], promised_amount: tk(si < 14 ? 2000 : 1500),
         outcome: 'Promised', staff_name: 'Rina Akter', notes: 'Sample follow-up' });
     });
     students.slice(0, 3).forEach((studentId, i) => {
@@ -398,7 +453,7 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       enrollment_id: enrollments[6], approved_by: 'Demo Owner', reference_fee: tk(2000),
       value_amount: tk(500), start_date: d(-30), end_date: d(240), status: 'Active' });
     const meeting = ins('meetings', { id: `${P}meet-1`, name: 'Guardian Meeting — HSC Physics A',
-      batch_id: batches['hsc-a'], course_id: courses.hsc, date: d(9), start_time: '16:00',
+      batch_id: batches['hsc-a'], course_id: courses.hsc, date: d(4), start_time: '16:00',
       venue: 'Room 201', agenda: 'Progress, attendance and fee update', status: 'Scheduled' });
     students.slice(0, 6).forEach((studentId, i) => {
       ins('meetingSlots', { id: `${P}slot-${i}`, meeting_id: meeting, student_id: studentId,
@@ -411,12 +466,12 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
     ins('onlineClasses', { id: `${P}oc-1`, name: 'Physics Vector Revision (Online)',
       batch_id: batches['hsc-a'], subject_id: subjects.phy, teacher_id: teachers[0],
       platform: 'Zoom', link: 'https://zoom.us/j/1234567890', meeting_id: '123 456 7890',
-      passcode_note: 'Shared with batch guardians', scheduled_date: d(1), scheduled_time: '20:00',
+      passcode_note: 'Shared with batch guardians', scheduled_date: today(), scheduled_time: '20:00',
       status: 'Scheduled', notes: 'Link record only — class runs on Zoom' });
     ins('onlineClasses', { id: `${P}oc-2`, name: 'IELTS Speaking Practice (Online)',
       batch_id: batches['ielts-a'], subject_id: subjects.eng, teacher_id: teachers[4],
       platform: 'Google Meet', link: 'https://meet.google.com/abc-defg-hij',
-      scheduled_date: d(2), scheduled_time: '21:00', status: 'Scheduled' });
+      scheduled_date: d(1), scheduled_time: '21:00', status: 'Scheduled' });
     ins('onlineClasses', { id: `${P}oc-3`, name: 'Chemistry Recorded Revision',
       batch_id: batches['hsc-b'], subject_id: subjects.chem, teacher_id: teachers[1],
       platform: 'YouTube', link: 'https://youtube.com/watch?v=sample',
@@ -437,7 +492,7 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
       db.prepare(`UPDATE mcq_attempts SET answers=? WHERE id=?`)
         .run(JSON.stringify({ responses, source: 'sample' }), `${P}attm-${i}`);
     });
-    db.prepare(`UPDATE enquiries SET followup_date=? WHERE id=?`).run(d(-2), `${P}enq-0`);
+    // (enq-0 follow-up is due today — see enquiry seed above.)
     [['Projector — Room 201', 'Projector', 'PRJ-1001', 65000, rooms[0]],
      ['Desktop Computer — Office', 'Computer', 'PC-2001', 55000, rooms[3]],
      ['Printer — Office', 'Printer', 'PRN-3001', 28000, rooms[0]],
@@ -503,7 +558,249 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
         institution: 'Mirpur Bangla High School', roll: `MT-${String(i + 1).padStart(3, '0')}`,
         fee: tk(300), status: 'Registered', notes: 'Sample open model-test registration' });
     });
+    // --- Competitor-gap wave 2 sample data (growth & controls) ---
+    const coupon = ins('coupons', { id: `${P}cpn-1`, code: 'NEWYEAR20',
+      name: 'New Year Admission Offer', kind: 'Percent', value_pct: 20,
+      max_discount: tk(2000), starts_on: d(-10), ends_on: d(20), max_uses: 50,
+      status: 'Active', notes: 'Sample coupon campaign' });
+    ins('coupons', { id: `${P}cpn-2`, code: 'FRIEND500', name: 'Bring a Friend',
+      kind: 'Fixed Amount', value_amount: tk(500), starts_on: d(-30),
+      ends_on: d(30), max_uses: 100, status: 'Active', notes: 'Sample coupon' });
+    ins('couponRedemptions', { id: `${P}cpnr-1`, coupon_id: coupon,
+      student_id: students[2], amount_basis: tk(10000), discount_amount: tk(2000),
+      redeemed_on: d(-3), status: 'Applied', notes: 'Sample redemption' });
+    ins('referrals', { id: `${P}ref-1`, referrer_student_id: students[0],
+      referrer_name: STUDENT_NAMES[0], referred_name: 'Shakib Rahman',
+      referred_phone: '01714000001', reward_kind: 'Fee Discount',
+      reward_amount: tk(500), date: d(-6), status: 'Reward Due', notes: 'Sample referral' });
+    ins('referrals', { id: `${P}ref-2`, referrer_student_id: students[1],
+      referrer_name: STUDENT_NAMES[1], referred_name: 'Mim Akter',
+      referred_phone: '01714000002', reward_kind: 'Fee Discount',
+      reward_amount: tk(500), date: d(-2), status: 'Pending', notes: 'Sample referral' });
+    ins('trialClasses', { id: `${P}tc-1`, name: 'Rahim Uddin', phone: '01715000001',
+      course_id: courses.hsc, batch_id: batches['hsc-a'], teacher_id: teachers[0],
+      date: d(1), time: '16:00', status: 'Booked', notes: 'Sample trial class' });
+    ins('trialClasses', { id: `${P}tc-2`, name: 'Sadia Islam', phone: '01715000002',
+      course_id: courses.ssc, batch_id: batches['ssc-a'], teacher_id: teachers[1],
+      date: d(-2), time: '15:00', status: 'Converted',
+      outcome: 'Admitted after trial', notes: 'Sample trial class' });
+    ins('trialClasses', { id: `${P}tc-3`, name: 'Kamal Hossain', phone: '01715000003',
+      course_id: courses.hsc, batch_id: batches['hsc-a'], teacher_id: teachers[0],
+      date: d(-1), time: '16:00', status: 'No-show', notes: 'Sample trial class' });
+    [[5, 1], [4, 1], [5, 0], [3, 1]].forEach(([rating, anonymous], i) => {
+      ins('feedbackResponses', { id: `${P}fb-${i}`, category: 'Teacher',
+        respondent_type: 'Student', teacher_id: teachers[i % 2],
+        batch_id: batches['hsc-a'], rating, anonymous, date: d(-i - 1),
+        comment: 'Sample feedback', status: 'New' });
+    });
+    ins('doubtTickets', { id: `${P}dt-1`, student_id: students[3],
+      subject_id: subjects.phy, teacher_id: teachers[0],
+      question: 'Why does the sign change in relative velocity problems?',
+      asked_on: d(-4), priority: 'High', status: 'Open', notes: 'Sample doubt' });
+    ins('doubtTickets', { id: `${P}dt-2`, student_id: students[4],
+      subject_id: subjects.math, teacher_id: teachers[2],
+      question: 'Integration by parts: which function to choose first?',
+      answer: 'Use LIATE order; sample answer recorded by teacher.',
+      asked_on: d(-3), answered_on: d(-2), priority: 'Normal', status: 'Answered' });
+    ins('batchTransfers', { id: `${P}bt-1`, student_id: students[6],
+      from_batch_id: batches['hsc-a'], to_batch_id: batches['ssc-a'],
+      date: today(), reason: 'Guardian requested morning batch',
+      fee_adjustment: 0, status: 'Pending', notes: 'Sample transfer request' });
+    ins('cheques', { id: `${P}chq-1`, student_id: students[7], bank: 'Dutch-Bangla Bank',
+      cheque_no: 'DBBL-778899', amount: tk(6000), received_on: d(-2),
+      presentation_date: d(3), status: 'Received', notes: 'Sample cheque' });
+    const vendor = ins('vendors', { id: `${P}ven-1`, name: 'Rahim Printing Press',
+      phone: '01716000001', category: 'Printing', status: 'Active',
+      notes: 'Sample vendor' });
+    ins('purchaseOrders', { id: `${P}po-1`, vendor_id: vendor,
+      item: 'Physics lecture sheets (500 sets)', qty: 500, unit_cost: tk(120),
+      total: tk(60000), paid_amount: tk(20000), order_date: d(-5),
+      expected_date: d(2), branch_id: branchMain, status: 'Partially Received',
+      notes: 'Sample purchase order' });
+    ins('visitors', { id: `${P}vis-1`, name: 'Abdul Karim', phone: '01712000001',
+      purpose: 'Guardian meeting', person_to_meet: 'Md. Rezaul Karim',
+      visit_date: today(), check_in: '10:15', status: 'Inside', notes: 'Sample visitor' });
+    ins('leaveAllocations', { id: `${P}la-1`, person_type: 'Teacher',
+      person_id: teachers[0], leave_type: 'Casual',
+      year: new Date().getFullYear(), allocated_days: 10, notes: 'Sample allocation' });
+    ins('leaveAllocations', { id: `${P}la-2`, person_type: 'Teacher',
+      person_id: teachers[0], leave_type: 'Sick',
+      year: new Date().getFullYear(), allocated_days: 7, notes: 'Sample allocation' });
+    ins('discountApprovals', { id: `${P}da-1`, student_id: students[8],
+      requested_by: 'Rina Akter', discount_pct: 25, discount_amount: tk(2500),
+      reason: 'Merit + sibling combined request above counsellor limit',
+      date: today(), status: 'Pending', notes: 'Sample approval request' });
+    ins('recheckRequests', { id: `${P}rc-1`, student_id: students[9],
+      exam_id: exam, subject_id: subjects.phy, original_marks: 42,
+      fee: tk(200), date: d(-1), status: 'Under Review', notes: 'Sample recheck' });
+    ins('recurringExpenses', { id: `${P}re-1`, name: 'Office rent — Mirpur',
+      category: 'Office Rent', amount: tk(45000), frequency: 'Monthly',
+      next_due: d(3), branch_id: branchMain, status: 'Active', notes: 'Sample recurring expense' });
+    ins('recurringExpenses', { id: `${P}re-2`, name: 'Internet bill',
+      category: 'Internet', amount: tk(2500), frequency: 'Monthly',
+      next_due: d(5), branch_id: branchMain, status: 'Active', notes: 'Sample recurring expense' });
+    ins('budgets', { id: `${P}bud-1`, name: 'Printing budget',
+      category: 'Printing', period_month: today().slice(0, 7),
+      amount: tk(30000), branch_id: branchMain, status: 'Active', notes: 'Sample budget' });
+    ins('achievementBadges', { id: `${P}badge-1`, student_id: students[0],
+      badge_name: 'Physics Star', criteria: 'First in monthly physics test',
+      awarded_on: d(-6), awarded_by: 'Engr. Kamrul Hasan', status: 'Awarded' });
+    ins('achievementBadges', { id: `${P}badge-2`, student_id: students[1],
+      badge_name: 'Perfect Attendance', criteria: 'No absence this month',
+      awarded_on: d(-2), awarded_by: 'Rina Akter', status: 'Awarded' });
     return { seeded: true, instituteId };
+  });
+}
+
+
+/** Bump when the demo sample shape changes; older demo DBs are topped up
+ *  (missing rows inserted, dates rolled) on next launch — never wiped. */
+export const DEMO_SEED_VERSION = 2;
+const DEMO_SEED_VERSION_KEY = 'demo_seed_version';
+const DEMO_SEED_REFRESHED_KEY = 'demo_seed_refreshed_on';
+
+/**
+ * Roll the DEMO sample data forward so "Today" is rich on any launch date.
+ * Demo is view-only, so mutating its sample rows is safe; this is never run
+ * for a real institute that opted into sample data at setup (seedSampleData
+ * alone), whose data must age naturally. Idempotent per calendar day via
+ * settings markers; inserts rows newer seed versions added (Friday classes,
+ * today's exam/event) into older demo DBs instead of forcing a reseed.
+ */
+export function refreshDemoToday(db: Db, instituteId: string): { refreshed: boolean; date: string } {
+  const day = today();
+  const P = `s${instituteId.replace(/[^a-z0-9]/gi, '').slice(0, 8)}-`;
+  const sample = db.prepare('SELECT id FROM students WHERE id=? AND institute_id=? AND deleted_at IS NULL')
+    .get(`${P}stu-0`, instituteId) as Row | undefined;
+  if (!sample) return { refreshed: false, date: day };
+  const getSetting = (key: string): string | null => {
+    const r = db.prepare('SELECT value FROM settings WHERE institute_id=? AND key=?')
+      .get(instituteId, key) as Row | undefined;
+    return r ? String(r.value) : null;
+  };
+  if (getSetting(DEMO_SEED_REFRESHED_KEY) === day
+    && Number(getSetting(DEMO_SEED_VERSION_KEY) ?? 0) >= DEMO_SEED_VERSION) {
+    return { refreshed: false, date: day };
+  }
+  const now = nowIso();
+  return tx(db, () => {
+    const upd = (sql: string, ...args: unknown[]) => { db.prepare(sql).run(...(args as never[])); };
+    const byId = (table: string, id: string, sets: Record<string, unknown>) => {
+      const keys = Object.keys(sets);
+      upd(`UPDATE ${table} SET ${keys.map((k) => `${k}=?`).join(',')}, updated_at=?
+           WHERE id=? AND institute_id=? AND deleted_at IS NULL`,
+        ...keys.map((k) => sets[k]), now, id, instituteId);
+    };
+    const insIgnore = (table: string, row: Row) => {
+      const r: Row = { institute_id: instituteId, created_at: now, updated_at: now, ...row };
+      const keys = Object.keys(r);
+      upd(`INSERT OR IGNORE INTO ${table}(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`,
+        ...keys.map((k) => r[k]));
+    };
+    // Top-up rows added in seed v2 (older demo DBs lack them).
+    insIgnore('routines', { id: `${P}rou-fri-1`, batch_id: `${P}bat-hsc-a`, subject_id: `${P}sub-phy`,
+      teacher_id: `${P}tch-0`, room_id: `${P}room-0`, day: 'Friday', start_time: '10:00', end_time: '11:30', kind: 'Special', status: 'Scheduled' });
+    insIgnore('routines', { id: `${P}rou-fri-2`, batch_id: `${P}bat-ssc-a`, subject_id: `${P}sub-math`,
+      teacher_id: `${P}tch-2`, room_id: `${P}room-1`, day: 'Friday', start_time: '15:00', end_time: '16:30', kind: 'Special', status: 'Scheduled' });
+    insIgnore('routines', { id: `${P}rou-fri-3`, batch_id: `${P}bat-ielts-a`, subject_id: `${P}sub-eng`,
+      teacher_id: `${P}tch-4`, room_id: `${P}room-3`, day: 'Friday', start_time: '17:00', end_time: '18:30', kind: 'Special', status: 'Scheduled' });
+    insIgnore('exams', { id: `${P}exm-today`, name: 'HSC Chemistry Weekly Test', exam_type: 'Weekly Test',
+      course_id: `${P}crs-hsc`, batch_id: `${P}bat-hsc-b`, subject_id: `${P}sub-chem`, date: day,
+      start_time: '16:00', duration_min: 60, full_marks: 50, pass_marks: 20, negative_mark: 0.25,
+      room_id: `${P}room-1`, invigilator: 'Dr. Farhana Rahman', status: 'Scheduled' });
+    insIgnore('events', { id: `${P}ev-today`, name: 'Admission Counselling Day', kind: 'Admission',
+      date: day, branch_id: `${P}br-main`, notes: 'Sample event — walk-in admission counselling all day' });
+    // Attendance: last 7 days ending today, present-heavy, one absence streak.
+    for (let back = 6; back >= 0; back--) {
+      for (let i = 0; i < 20; i++) {
+        byId('attendance', `${P}att-${back}-${i}`, {
+          date: d(-back),
+          status: i === 5 && back <= 2 ? 'Absent'
+            : (i + back) % 11 === 0 ? 'Absent' : (i + back) % 7 === 0 ? 'Late' : 'Present',
+        });
+      }
+    }
+    // Finance: invoices belong to the current month; six payments today.
+    for (let i = 0; i < 22; i++) {
+      const issuedOn = i < 8 ? day : dInMonth(-(1 + (i % 6)));
+      byId('invoices', `${P}inv-${i}`, {
+        invoice_no: `INV-${period()}-${String(i + 1).padStart(4, '0')}`,
+        period: period(), due_date: `${period()}-10`,
+        created_at: atTime(issuedOn, 9 + (i % 8), (i * 7) % 60),
+      });
+    }
+    for (const [idx, offset] of Object.entries(PAYMENT_OFFSET)) {
+      const i = Number(idx); const payDate = d(offset);
+      byId('payments', `${P}pay-${i}`, {
+        date: payDate,
+        created_at: atTime(payDate, PAYMENT_HOUR[i] ?? 11, (i * 11) % 60),
+      });
+    }
+    [null, -2, -4, -1, 0].forEach((offset, i) => {
+      byId('expenses', `${P}exp-${i}`, { date: offset === null ? dInMonth(-31) : dInMonth(offset) });
+    });
+    for (let i = 0; i < 6; i++) {
+      byId('payroll', `${P}payr-${i}`, { period: period(-1) });
+    }
+    [0, 1, 2].forEach((i) => {
+      byId('invoices', `${P}inst-inv-${i}`, { period: period(i - 1), due_date: d(-30 + i * 30) });
+    });
+    // Exams / events / notices / enquiries anchored to today.
+    byId('exams', `${P}exm-1`, { date: d(-5) });
+    byId('exams', `${P}exm-today`, { date: day, status: 'Scheduled' });
+    byId('exams', `${P}exm-2`, { date: d(3), status: 'Scheduled' });
+    byId('events', `${P}ev-today`, { date: day });
+    byId('events', `${P}ev-1`, { date: d(4) });
+    byId('events', `${P}ev-2`, { date: d(7) });
+    byId('notices', `${P}not-1`, { publish_on: d(-1), status: 'Published' });
+    byId('notices', `${P}not-2`, { publish_on: day, status: 'Published' });
+    for (let i = 0; i < 6; i++) {
+      byId('enquiries', `${P}enq-${i}`, {
+        enquiry_date: d([0, 0, 0, -1, -2, -3][i]),
+        followup_date: d([0, 1, 2, 0, 3, 4][i]),
+      });
+    }
+    [4, 9, 14, 19].forEach((_si, i) => {
+      byId('fee_followups', `${P}ff-${i}`, {
+        date: d([-1, -3, -2, -4][i]), promise_date: d([0, -1, 2, 4][i]),
+      });
+    });
+    // Daily operations around today.
+    byId('substitutions', `${P}sub-1`, { date: day, status: 'Confirmed' });
+    byId('substitutions', `${P}sub-2`, { date: d(1), status: 'Planned' });
+    for (let back = 5; back >= 0; back--) {
+      byId('class_diary', `${P}diary-${back}`, { date: d(-back), homework_due: d(-back + 2) });
+    }
+    byId('assignments', `${P}asg-1`, { issued: d(-4), deadline: d(2), status: 'Open' });
+    for (let i = 0; i < 8; i++) {
+      byId('submissions', `${P}subm-${i}`, { submitted_on: i < 4 ? day : d(-1) });
+    }
+    byId('online_classes', `${P}oc-1`, { scheduled_date: day, status: 'Scheduled' });
+    byId('online_classes', `${P}oc-2`, { scheduled_date: d(1), status: 'Scheduled' });
+    byId('online_classes', `${P}oc-3`, { scheduled_date: d(-3), status: 'Completed' });
+    byId('meetings', `${P}meet-1`, { date: d(4), status: 'Scheduled' });
+    byId('leave_records', `${P}lv-1`, { from_date: d(1), to_date: d(2), status: 'Pending' });
+    byId('waitlist', `${P}wl-2`, { offer_expires_on: d(2) });
+    byId('book_issues', `${P}bi-1`, { issued_on: d(-6), due_on: d(8), status: 'Issued' });
+    byId('scholarship_awards', `${P}awd-1`, { end_date: d(25), status: 'Active' });
+    byId('scholarship_awards', `${P}awd-2`, { end_date: d(240), status: 'Active' });
+    // Term windows stay current however old the demo DB is.
+    byId('sessions', `${P}ses`, {
+      name: `${new Date().getFullYear()} Academic Session`, start_date: d(-150), end_date: d(210), is_current: 1,
+    });
+    for (const key of ['ssc', 'hsc', 'adm', 'ielts', 'it']) {
+      byId('courses', `${P}crs-${key}`, { start_date: d(-120), end_date: d(240), status: 'Active' });
+    }
+    for (const key of ['hsc-a', 'hsc-b', 'ssc-a', 'ielts-a']) {
+      byId('batches', `${P}bat-${key}`, { start_date: d(-110), end_date: d(250), status: 'Active' });
+    }
+    const setSetting = (key: string, value: string) => upd(
+      `INSERT INTO settings(institute_id,key,value,updated_at) VALUES(?,?,?,?)
+       ON CONFLICT(institute_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+      instituteId, key, value, now);
+    setSetting(DEMO_SEED_VERSION_KEY, String(DEMO_SEED_VERSION));
+    setSetting(DEMO_SEED_REFRESHED_KEY, day);
+    return { refreshed: true, date: day };
   });
 }
 
@@ -528,6 +825,7 @@ export function seedDemoData(db: Db): { instituteId: string } {
       hashPassword(DEMO_OWNER.password), 'Demo Owner', roles.Owner, now, now);
   }
   seedSampleData(db, instituteId);
+  refreshDemoToday(db, instituteId);
   return { instituteId };
 }
 export const seedDemo = seedDemoData;

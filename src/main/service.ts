@@ -12,7 +12,7 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
 import {
   openDatabase, tx, verifyDatabaseFile, nextCounter, ApiError, id as uuid, nowIso, today,
   hashPassword, verifyPassword, verifyPasswordDummy, assertPasswordPolicy, newToken, sha256,
-  pub, pubAll, toCsv, parseCsv, type Db, type Row,
+  pub, pubAll, toCsv, parseCsv, SCHEMA_VERSION, type Db, type Row,
 } from './db';
 import { ENTITIES, ENTITY_MAP, MODULES as ENTITY_MODULES, type Entity } from '../shared/entities';
 import { hasPermission, sanitizePermissions, allPermissions, ACTIONS } from '../shared/permissions';
@@ -426,6 +426,11 @@ export class MerqoCmService {
     return user;
   }
   private checkPermission(user: SessionUser, method: string): void {
+    if (method === 'print.render') {
+      const canPrint = ENTITY_MODULES.some((m) => hasPermission(user.permissions, m, 'print'));
+      if (!canPrint) throw new ApiError('You do not have print permission.', 'FORBIDDEN');
+      return;
+    }
     const req = requiredPermission(method);
     if (req === undefined) throw new ApiError(`Unknown method: ${method}`, 'UNKNOWN_METHOD');
     if (req === null) return;
@@ -475,33 +480,69 @@ export class MerqoCmService {
     }
     const user = PUBLIC_METHODS.has(method) ? this.authenticate(p._token) : this.requireUser(this.authenticate(p._token));
     if (user && !PUBLIC_METHODS.has(method)) this.checkPermission(user, method);
+    if (user && !['Owner', 'Admin'].includes(user.roleName)
+        && method !== 'finance.dailyClosing' && method !== 'finance.closing') {
+      // Guard-bypass flags are a privilege, not a client option: a Teacher
+      // must not force an invalid lifecycle transition or a full batch.
+      for (const flag of ['force', 'allowDuplicate', 'allowRetake', 'allowDraft',
+        'allowShortfall', 'forceNew']) delete p[flag];
+    }
     if (!user && !PUBLIC_METHODS.has(method)) throw new ApiError('Please log in first.', 'UNAUTHORIZED');
     // Idempotency for mutating calls carrying _idem/_idempotencyKey (LAN retries).
     const idemKey = typeof p._idem === 'string' ? p._idem
       : typeof p._idempotencyKey === 'string' ? p._idempotencyKey : null;
     const cacheable = idemKey && user && !isReadMethod(method) && method !== 'auth.changePassword';
     let requestHash = '';
-    if (cacheable) {
+    let claimed = false;
+    if (cacheable && user && idemKey) {
       const { _token, _idem, _idempotencyKey, ...rest } = p; void _token; void _idem; void _idempotencyKey;
       requestHash = sha256(stableStringify(rest));
-      const hit = this.one('SELECT * FROM idempotency WHERE key=? AND user_id=? AND method=?',
-        idemKey, user.id, method);
-      if (hit && Date.parse(String(hit.expires_at)) > Date.now()) {
-        if (String(hit.request_hash) !== requestHash) {
-          throw new ApiError('Idempotency key was already used with different data.', 'IDEMPOTENCY_CONFLICT');
+      // Claim the key BEFORE executing: two concurrent retries (LAN double
+      // submit) must not both run the mutation. The loser waits for the
+      // winner's stored response instead of executing a second time.
+      for (let attempt = 0; attempt < 200 && !claimed; attempt++) {
+        const hit = this.one('SELECT * FROM idempotency WHERE key=? AND user_id=? AND method=?',
+          idemKey, user.id, method);
+        if (hit && Date.parse(String(hit.expires_at)) > Date.now()) {
+          if (String(hit.request_hash) !== requestHash) {
+            throw new ApiError('Idempotency key was already used with different data.', 'IDEMPOTENCY_CONFLICT');
+          }
+          if (String(hit.response_json) !== '__PENDING__') {
+            return JSON.parse(String(hit.response_json));
+          }
+          await new Promise((r) => setTimeout(r, 25)); // winner still running
+          continue;
         }
-        return JSON.parse(String(hit.response_json));
+        if (hit) this.run('DELETE FROM idempotency WHERE key=? AND user_id=? AND method=?',
+          idemKey, user.id, method); // expired
+        try {
+          this.run(`INSERT INTO idempotency(key,user_id,method,request_hash,response_json,created_at,expires_at)
+            VALUES(?,?,?,?,?,?,?)`, idemKey, user.id, method, requestHash, '__PENDING__',
+            nowIso(), new Date(Date.now() + 7 * 86400_000).toISOString());
+          claimed = true;
+        } catch { /* lost the claim race; loop and wait for the winner */ }
       }
+      if (!claimed) throw new ApiError('A request with this idempotency key is still running.', 'IDEMPOTENCY_IN_PROGRESS');
     }
-    const result = await this.route(method, p, user, ctx);
-    if (cacheable && user && idemKey) {
-      try {
-        this.run(`INSERT OR REPLACE INTO idempotency(key,user_id,method,request_hash,response_json,created_at,expires_at)
-          VALUES(?,?,?,?,?,?,?)`, idemKey, user.id, method, requestHash,
-          JSON.stringify(result ?? null), nowIso(), new Date(Date.now() + 7 * 86400_000).toISOString());
-      } catch { /* non-fatal */ }
+    try {
+      const result = await this.route(method, p, user, ctx);
+      if (claimed && user && idemKey) {
+        try {
+          this.run(`UPDATE idempotency SET response_json=? WHERE key=? AND user_id=? AND method=?`,
+            JSON.stringify(result ?? null), idemKey, user.id, method);
+        } catch { /* non-fatal */ }
+      }
+      return result;
+    } catch (err) {
+      if (claimed && user && idemKey) {
+        // Failed mutations release the key so a corrected retry can run.
+        try {
+          this.run('DELETE FROM idempotency WHERE key=? AND user_id=? AND method=?',
+            idemKey, user.id, method);
+        } catch { /* noop */ }
+      }
+      throw err;
     }
-    return result;
   }
   /** LAN host entry: same dispatch, marked viaLan (host-only methods blocked in lan.ts). */
   dispatchFromLan(method: string, params: Params, remoteAddress?: string): Promise<unknown> {
@@ -943,15 +984,19 @@ export class MerqoCmService {
   }
   private usersOp(action: string, p: Params, user: SessionUser, ctx: DispatchContext): unknown {
     const inst = user.instituteId;
+    const userScope = this.branchScope(user);
     if (action === 'list') {
       const rows = this.all(`SELECT u.*, r.name AS role_name, r.permissions FROM users u
         JOIN roles r ON r.id=u.role_id WHERE u.institute_id=? AND u.deleted_at IS NULL
-        ORDER BY u.created_at`, inst);
+        ${userScope ? 'AND (u.branch_id=? OR u.branch_id IS NULL)' : ''}
+        ORDER BY u.created_at`, inst, ...(userScope ? [userScope] : []));
       return { rows: rows.map((r) => this.publicUser(r)), total: rows.length };
     }
     if (action === 'get') {
       const u = this.one(`SELECT u.*, r.name AS role_name, r.permissions FROM users u
-        JOIN roles r ON r.id=u.role_id WHERE u.id=? AND u.institute_id=? AND u.deleted_at IS NULL`, p.id, inst);
+        JOIN roles r ON r.id=u.role_id WHERE u.id=? AND u.institute_id=? AND u.deleted_at IS NULL
+        ${userScope ? 'AND (u.branch_id=? OR u.branch_id IS NULL)' : ''}`,
+        p.id, inst, ...(userScope ? [userScope] : []));
       if (!u) throw new ApiError('User not found', 'NOT_FOUND');
       return this.publicUser(u);
     }
@@ -982,6 +1027,11 @@ export class MerqoCmService {
     }
     const target = this.one('SELECT * FROM users WHERE id=? AND institute_id=? AND deleted_at IS NULL', p.id, inst);
     if (!target) throw new ApiError('User not found', 'NOT_FOUND');
+    if (userScope && String(target.branch_id ?? '') !== userScope && String(target.id) !== user.id) {
+      // A branch-restricted admin must not reset/edit/delete another
+      // branch's (or an institute-wide) account.
+      throw new ApiError('You can only manage users of your own branch', 'FORBIDDEN');
+    }
     this.assertCanTouchUser(user, target);
     if (action === 'resetPassword') {
       const password = String(p.password ?? p.newPassword ?? '');
@@ -1141,9 +1191,23 @@ export class MerqoCmService {
         const n = typeof value === 'string' ? Number(latin(value).replace(/[,\s]/g, '')) : value;
         if (typeof n !== 'number' || !Number.isFinite(n)) throw new ApiError(`${field.en} must be a number`, 'VALIDATION');
         const nonNegative = ['capacity', 'duration_months', 'duration_min', 'full_marks', 'pass_marks',
-          'total_marks', 'total_copies', 'available', 'classes', 'sort', 'due_day', 'discount_pct'];
+          'total_marks', 'total_copies', 'available', 'classes', 'sort', 'due_day', 'discount_pct',
+          'value_pct', 'written', 'mcq', 'practical', 'viva', 'correct', 'wrong', 'unanswered',
+          'grace', 'negative_mark', 'marks', 'negative', 'position', 'beds',
+          'low_stock_level', 'completion_year', 'installment_count', 'interval_months'];
         if (nonNegative.includes(field.key) && n < 0) {
           throw new ApiError(`${field.en} cannot be negative`, 'VALIDATION');
+        }
+        if (['discount_pct', 'value_pct'].includes(field.key) && n > 100) {
+          throw new ApiError(`${field.en} cannot exceed 100%`, 'VALIDATION');
+        }
+        if (field.key === 'due_day' && n !== 0 && (n < 1 || n > 31)) {
+          throw new ApiError(`${field.en} must be between 1 and 31`, 'VALIDATION');
+        }
+        const integerFields = ['capacity', 'total_copies', 'available', 'due_day', 'beds',
+          'installment_count', 'interval_months', 'position', 'duration_min'];
+        if (integerFields.includes(field.key) && !Number.isInteger(n)) {
+          throw new ApiError(`${field.en} must be a whole number`, 'VALIDATION');
         }
         return n;
       }
@@ -1220,11 +1284,11 @@ export class MerqoCmService {
     }
     return out;
   }
-  private entityWhere(entity: Entity, p: Params, user: SessionUser): { sql: string; args: unknown[] } {
+  private entityWhere(entity: Entity, p: Params, user: SessionUser, allowDeleted = false): { sql: string; args: unknown[] } {
     const where: string[] = [], args: unknown[] = [];
     if (entity.tenant !== false) { where.push('institute_id=?'); args.push(user.instituteId); }
     else { where.push('id=?'); args.push(user.instituteId); } // institutes: own only
-    if (!p.includeDeleted) where.push('deleted_at IS NULL');
+    if (!allowDeleted) where.push('deleted_at IS NULL'); // client includeDeleted is never honoured
     const scope = this.branchScope(user);
     if (scope && entity.fields.some((f) => f.key === 'branch_id')) {
       where.push('(branch_id=? OR branch_id IS NULL)'); args.push(scope);
@@ -1479,6 +1543,7 @@ export class MerqoCmService {
       }
       if (scope && 'branch_id' in row && !row.branch_id) row.branch_id = scope;
       this.autoNumber(entity, row, user);
+      this.validateCrossField(entity, row, user);
       this.preCreateHooks(entity, row, p, user);
       const now = nowIso();
       row.created_at = now; row.updated_at = now; row.created_by = user.id; row.updated_by = user.id;
@@ -1487,13 +1552,14 @@ export class MerqoCmService {
         this.run(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`,
           ...keys.map((k) => row[k]));
       });
+      if (entity.key === 'bookIssues') this.syncBookAvailability(row.book_id, user);
       this.audit(user, `${entity.key}.create`, entity.key, String(row.id), undefined, ctx.remoteAddress);
       return pub(this.one(`SELECT * FROM ${table} WHERE id=?`, row.id));
     }
     // get / update / remove / restore need an id, tenant + branch scoped
     const targetId = String(p.id ?? p.data?.id ?? '');
     if (!targetId) throw new ApiError('id is required', 'VALIDATION');
-    const { sql, args } = this.entityWhere(entity, { includeDeleted: action === 'restore' }, user);
+    const { sql, args } = this.entityWhere(entity, {}, user, action === 'restore');
     const existing = this.one(`SELECT * FROM ${table} ${sql} AND id=?`, ...args, targetId);
     if (!existing) throw new ApiError(`${entity.en} record not found`, 'NOT_FOUND');
     if (action === 'get') return pub(existing);
@@ -1508,11 +1574,16 @@ export class MerqoCmService {
     if (action === 'remove' || action === 'delete') {
       this.run(`UPDATE ${table} SET deleted_at=?, updated_at=?, updated_by=? WHERE id=?`,
         nowIso(), nowIso(), user.id, targetId);
+      if (entity.key === 'bookIssues') this.syncBookAvailability(existing.book_id, user);
       this.audit(user, `${entity.key}.delete`, entity.key, targetId, undefined, ctx.remoteAddress);
       return { deleted: true, id: targetId };
     }
     if (action === 'restore') {
+      if (entity.key === 'bookIssues') {
+        this.validateCrossField(entity, existing, user, targetId);
+      }
       this.run(`UPDATE ${table} SET deleted_at=NULL, updated_at=?, updated_by=? WHERE id=?`, nowIso(), user.id, targetId);
+      if (entity.key === 'bookIssues') this.syncBookAvailability(existing.book_id, user);
       this.audit(user, `${entity.key}.restore`, entity.key, targetId, undefined, ctx.remoteAddress);
       return pub(this.one(`SELECT * FROM ${table} WHERE id=?`, targetId));
     }
@@ -1529,6 +1600,10 @@ export class MerqoCmService {
         && Number(data.balance) !== Number(existing.balance ?? 0)) {
       throw new ApiError('Account balance is maintained by finance transactions and cannot be edited directly.', 'VALIDATION');
     }
+    if (entity.key === 'accounts' && 'opening_balance' in data
+        && Number(data.opening_balance) !== Number(existing.opening_balance ?? 0)) {
+      throw new ApiError('Opening balance cannot be changed after account creation — record a reconciliation adjustment instead.', 'VALIDATION');
+    }
     const sets: string[] = [], vals: unknown[] = [];
     for (const f of entity.fields) {
       if (!(f.key in data)) continue;
@@ -1537,8 +1612,23 @@ export class MerqoCmService {
     }
     if (entity.key === 'routines' && p.force !== true) this.routineConflictCheck({ ...existing, ...data }, user, targetId);
     if (!sets.length) return pub(existing);
+    // Same invariant guards as create, against the merged row: an update
+    // must not move a student into a full batch, double-book a bed, drive
+    // stock negative, etc. (previously only create was guarded).
+    const merged: Row = { ...existing };
+    for (const f of entity.fields) {
+      if (f.key in data) merged[f.key] = this.validateValue(entity, f, data[f.key], user);
+    }
+    this.validateCrossField(entity, merged, user, targetId);
+    this.preCreateHooks(entity, merged, p, user, targetId);
     sets.push('updated_at=?', 'updated_by=?'); vals.push(nowIso(), user.id, targetId);
     this.run(`UPDATE ${table} SET ${sets.join(',')} WHERE id=?`, ...vals);
+    if (entity.key === 'bookIssues') {
+      this.syncBookAvailability(existing.book_id, user);
+      if (merged.book_id && String(merged.book_id) !== String(existing.book_id)) {
+        this.syncBookAvailability(merged.book_id, user);
+      }
+    }
     this.audit(user, `${entity.key}.update`, entity.key, targetId, undefined, ctx.remoteAddress);
     return pub(this.one(`SELECT * FROM ${table} WHERE id=?`, targetId));
   }
@@ -1553,15 +1643,15 @@ export class MerqoCmService {
       row[spec[0]] = `${spec[1]}${String(nextCounter(this.db, user.instituteId, entity.key)).padStart(4, '0')}`;
     }
   }
-  private preCreateHooks(entity: Entity, row: Row, p: Params, user: SessionUser): void {
-    if (entity.key === 'students' && p.force !== true) {
+  private preCreateHooks(entity: Entity, row: Row, p: Params, user: SessionUser, excludeId?: string): void {
+    if (entity.key === 'students' && !excludeId && p.force !== true) {
       // Static delegate (D-01): the duplicate check always runs and its
       // failures are never silently swallowed.
       const matches = academicModule.findDuplicateStudents(this.db, {
         instituteId: user.instituteId,
         student: { name: row.name, phone: row.phone, guardian_phone: row.guardian_phone, dob: row.dob },
       });
-      const strong = (matches ?? []).filter((m: Row) => Number(m.score ?? 0) >= 0.85);
+      const strong = (matches ?? []).filter((m: Row) => Number(m.score ?? 0) >= 70);
       if (strong.length) {
         throw new ApiError('A very similar student already exists. Review duplicates or save with force.',
           'DUPLICATE', strong);
@@ -1583,8 +1673,8 @@ export class MerqoCmService {
       const capacity = Number(batch?.capacity ?? 0);
       if (batch && capacity > 0) {
         const filled = Number(this.one(`SELECT COUNT(*) c FROM enrollments
-          WHERE institute_id=? AND batch_id=? AND status='Active' AND deleted_at IS NULL`,
-          user.instituteId, row.batch_id)?.c ?? 0);
+          WHERE institute_id=? AND batch_id=? AND status='Active' AND deleted_at IS NULL
+          AND id<>?`, user.instituteId, row.batch_id, excludeId ?? '')?.c ?? 0);
         if (filled >= capacity) {
           throw new ApiError(
             `Batch "${batch.name}" is full (${filled}/${capacity}). Add the student to the waitlist instead.`,
@@ -1592,7 +1682,7 @@ export class MerqoCmService {
         }
       }
     }
-    if (entity.key === 'waitlist' && !Number(row.position ?? 0)) {
+    if (entity.key === 'waitlist' && !excludeId && !Number(row.position ?? 0)) {
       const max = Number(this.one(`SELECT COALESCE(MAX(position),0) m FROM waitlist
         WHERE institute_id=? AND batch_id=? AND status IN ('Waiting','Offered') AND deleted_at IS NULL`,
         user.instituteId, row.batch_id)?.m ?? 0);
@@ -1603,8 +1693,12 @@ export class MerqoCmService {
     if (entity.key === 'hostelAllocations' && String(row.status ?? 'Active') === 'Active') {
       guard(() => {
         const active = this.all(`SELECT * FROM hostel_allocations
-          WHERE institute_id=? AND room_id=? AND status='Active' AND deleted_at IS NULL`,
-          user.instituteId, row.room_id);
+          WHERE institute_id=? AND room_id=? AND status='Active' AND deleted_at IS NULL AND id<>?`,
+          user.instituteId, row.room_id, excludeId ?? '');
+        const elsewhere = this.one(`SELECT id FROM hostel_allocations
+          WHERE institute_id=? AND student_id=? AND status='Active' AND deleted_at IS NULL AND id<>?`,
+          user.instituteId, row.student_id, excludeId ?? '');
+        if (elsewhere) throw new ApiError('Student already has an active hostel bed', 'BED_OCCUPIED');
         if (active.some((a: Row) => String(a.bed_label ?? '').trim().toLowerCase()
             === String(row.bed_label ?? '').trim().toLowerCase())) {
           throw new ApiError(`Bed ${row.bed_label} in this room is already allocated`, 'BED_OCCUPIED');
@@ -1618,9 +1712,20 @@ export class MerqoCmService {
     }
     if (entity.key === 'stockMoves' && p.force !== true) {
       guard(() => {
-        const balance = academicModule.stockBalances(this.db, { instituteId: user.instituteId })
+        let balance = academicModule.stockBalances(this.db, { instituteId: user.instituteId })
           .items.find((i: Row) => String(i.id) === String(row.item_id))?.balance ?? 0;
-        const delta = row.kind === 'Stock Out' ? -Number(row.quantity ?? 0) : Number(row.quantity ?? 0);
+        if (excludeId) { // editing a move: remove its old effect first
+          const old = this.one('SELECT * FROM stock_moves WHERE id=? AND institute_id=?',
+            excludeId, user.instituteId);
+          if (old && String(old.item_id) === String(row.item_id)) {
+            balance -= old.kind === 'Stock Out' ? -Number(old.quantity ?? 0) : Number(old.quantity ?? 0);
+          }
+        }
+        const qty = Number(row.quantity ?? 0);
+        if (!Number.isFinite(qty) || qty === 0 || (row.kind !== 'Adjustment' && qty < 0)) {
+          throw new ApiError('Quantity must be positive (Adjustment may be negative)', 'VALIDATION');
+        }
+        const delta = row.kind === 'Stock Out' ? -qty : qty;
         if (balance + delta < 0) {
           throw new ApiError(`Only ${balance} in stock — cannot issue ${row.quantity}`, 'STOCK_NEGATIVE');
         }
@@ -1631,7 +1736,13 @@ export class MerqoCmService {
       guard(() => {
         const cap = academicModule.transportCapacity(this.db,
           { instituteId: user.instituteId, routeId: String(row.route_id) });
-        if (cap.full) throw new ApiError('Vehicle is full on this route', 'TRANSPORT_FULL');
+        const already = excludeId ? this.one(`SELECT id FROM transport_assignments
+          WHERE id=? AND route_id=? AND status='Active'`, excludeId, row.route_id) : null;
+        if (cap.full && !already) throw new ApiError('Vehicle is full on this route', 'TRANSPORT_FULL');
+        const otherRoute = this.one(`SELECT id FROM transport_assignments
+          WHERE institute_id=? AND student_id=? AND status='Active' AND deleted_at IS NULL AND id<>?`,
+          user.instituteId, row.student_id, excludeId ?? '');
+        if (otherRoute) throw new ApiError('Student already has an active transport assignment', 'VALIDATION');
       });
     }
     if (entity.key === 'scholarshipAwards' && String(row.status ?? 'Active') === 'Active') {
@@ -1641,18 +1752,126 @@ export class MerqoCmService {
         const max = Number(scheme?.max_recipients ?? 0);
         if (max > 0) {
           const active = Number(this.one(`SELECT COUNT(*) c FROM scholarship_awards
-            WHERE institute_id=? AND scholarship_id=? AND status='Active' AND deleted_at IS NULL`,
-            user.instituteId, row.scholarship_id)?.c ?? 0);
+            WHERE institute_id=? AND scholarship_id=? AND status='Active' AND deleted_at IS NULL AND id<>?`,
+            user.instituteId, row.scholarship_id, excludeId ?? '')?.c ?? 0);
           if (active >= max) throw new ApiError(`Scholarship cap reached (${max} recipients)`, 'SCHOLARSHIP_CAP');
         }
       });
     }
     if (entity.key === 'examDuties' && String(row.status ?? 'Assigned') !== 'Cancelled') {
       const dup = this.one(`SELECT id FROM exam_duties WHERE institute_id=? AND exam_id=?
-        AND teacher_id=? AND status<>'Cancelled' AND deleted_at IS NULL`,
-        user.instituteId, row.exam_id, row.teacher_id);
+        AND teacher_id=? AND status<>'Cancelled' AND deleted_at IS NULL AND id<>?`,
+        user.instituteId, row.exam_id, row.teacher_id, excludeId ?? '');
       if (dup) throw new ApiError('Teacher already has a duty in this exam', 'DUTY_CONFLICT');
     }
+  }
+
+  /** Cross-field + uniqueness invariants for generic CRUD (create AND update).
+   *  Without these, the CRUD screens could write records the workflow
+   *  delegates would never accept (duplicate marks, over-full totals,
+   *  issuing a book with no copies left, end before start...). */
+  private validateCrossField(entity: Entity, row: Row, user: SessionUser, excludeId?: string): void {
+    const inst = user.instituteId;
+    const bad = (msg: string): never => { throw new ApiError(msg, 'VALIDATION'); };
+    for (const [a, b] of [['start_date', 'end_date'], ['from_date', 'to_date'],
+      ['valid_from', 'valid_to'], ['start_on', 'end_on']] as const) {
+      if (row[a] && row[b] && String(row[a]).slice(0, 10) > String(row[b]).slice(0, 10)) {
+        bad(`${entity.en}: ${a.replace(/_/g, ' ')} cannot be after ${b.replace(/_/g, ' ')}`);
+      }
+    }
+    if (entity.key === 'exams' && Number(row.full_marks ?? 0) > 0
+        && Number(row.pass_marks ?? 0) > Number(row.full_marks)) {
+      bad('Pass marks cannot exceed full marks');
+    }
+    if (entity.key === 'books' && Number(row.available ?? 0) > Number(row.total_copies ?? 0)) {
+      bad('Available copies cannot exceed total copies');
+    }
+    if (entity.key === 'marks' && row.exam_id && row.student_id) {
+      const dup = this.one(`SELECT id FROM marks WHERE institute_id=? AND exam_id=?
+        AND student_id=? AND deleted_at IS NULL AND id<>?`,
+        inst, row.exam_id, row.student_id, excludeId ?? '');
+      if (dup) bad('Marks already recorded for this student in this exam — edit that record');
+      const exam = this.one('SELECT full_marks FROM exams WHERE id=? AND institute_id=?',
+        row.exam_id, inst);
+      const componentSum = ['written', 'mcq', 'practical', 'viva', 'grace']
+        .reduce((n, k) => n + Number(row[k] ?? 0), 0);
+      if (exam && Number(exam.full_marks) > 0 && componentSum > Number(exam.full_marks)) {
+        bad(`Mark components (${componentSum}) exceed the exam full marks (${exam.full_marks})`);
+      }
+    }
+    if (entity.key === 'attendance' && row.person_id && row.date) {
+      const table = row.person_type === 'Teacher' ? 'teachers'
+        : row.person_type === 'Staff' ? 'staff' : 'students';
+      const person = this.one(`SELECT id FROM ${table} WHERE id=? AND institute_id=? AND deleted_at IS NULL`,
+        String(row.person_id), inst);
+      if (!person) bad(`${row.person_type ?? 'Student'} does not exist in this institute`);
+      const dup = this.one(`SELECT id FROM attendance WHERE institute_id=? AND person_type=?
+        AND person_id=? AND batch_id IS ? AND date=? AND deleted_at IS NULL AND id<>?`,
+        inst, row.person_type ?? 'Student', String(row.person_id),
+        row.batch_id ?? null, row.date, excludeId ?? '');
+      if (dup) bad('Attendance already marked for this person on this date — edit that record');
+    }
+    if (entity.key === 'enrollments' && row.student_id && row.batch_id
+        && String(row.status ?? 'Active') === 'Active') {
+      const dup = this.one(`SELECT id FROM enrollments WHERE institute_id=? AND student_id=?
+        AND batch_id=? AND status='Active' AND deleted_at IS NULL AND id<>?`,
+        inst, row.student_id, row.batch_id, excludeId ?? '');
+      if (dup) bad('Student is already actively enrolled in this batch');
+      const batch = this.one('SELECT course_id FROM batches WHERE id=? AND institute_id=?',
+        row.batch_id, inst);
+      if (batch?.course_id && row.course_id && String(batch.course_id) !== String(row.course_id)) {
+        bad('Enrollment course does not match the batch course');
+      }
+    }
+    if (entity.key === 'routines') {
+      try {
+        academicModule.validateRoutineEntry(row as any);
+      } catch (err: any) { bad(err?.message ?? 'Invalid routine entry'); }
+    }
+    if (entity.key === 'questions' && String(row.qtype ?? 'MCQ') === 'MCQ') {
+      const options = academicModule.parseOptions(row.options);
+      if (options.length < 2) bad('MCQ question needs at least two options');
+      if (row.answer && academicModule.resolveAnswerIndex(row.answer, options) === null) {
+        bad('Question answer does not match any option');
+      }
+    }
+    if (entity.key === 'gradeScales' && row.rules) {
+      try { academicModule.parseGradeScale(row.rules); }
+      catch (err: any) { bad(err?.message ?? 'Invalid grade scale'); }
+    }
+    if ((entity.key === 'mcqTests' || entity.key === 'papers') && row.question_ids) {
+      let ids: unknown[] = [];
+      try { ids = JSON.parse(String(row.question_ids)); } catch { bad('Question list must be a JSON array'); }
+      if (!Array.isArray(ids)) bad('Question list must be a JSON array');
+      if (new Set(ids.map(String)).size !== ids.length) bad('Question list contains duplicates');
+      for (const qid of ids) {
+        const q = this.one('SELECT id FROM questions WHERE id=? AND institute_id=? AND deleted_at IS NULL',
+          String(qid), inst);
+        if (!q) bad(`Question ${qid} does not exist in this institute`);
+      }
+    }
+    if (entity.key === 'bookIssues' && row.book_id
+        && ['Issued', 'Overdue'].includes(String(row.status ?? 'Issued'))) {
+      const book = this.one('SELECT total_copies FROM books WHERE id=? AND institute_id=?',
+        row.book_id, inst);
+      const out = Number(this.one(`SELECT COUNT(*) c FROM book_issues
+        WHERE institute_id=? AND book_id=? AND status IN ('Issued','Overdue')
+        AND deleted_at IS NULL AND id<>?`, inst, row.book_id, excludeId ?? '')?.c ?? 0);
+      if (book && out >= Number(book.total_copies ?? 0)) {
+        bad('No copies of this book are available to issue');
+      }
+    }
+  }
+  private syncBookAvailability(bookId: unknown, user: SessionUser): void {
+    if (!bookId) return;
+    const book = this.one('SELECT total_copies FROM books WHERE id=? AND institute_id=?',
+      String(bookId), user.instituteId);
+    if (!book) return;
+    const out = Number(this.one(`SELECT COUNT(*) c FROM book_issues
+      WHERE institute_id=? AND book_id=? AND status IN ('Issued','Overdue') AND deleted_at IS NULL`,
+      user.instituteId, String(bookId))?.c ?? 0);
+    this.run('UPDATE books SET available=?, updated_at=? WHERE id=?',
+      Math.max(Number(book.total_copies ?? 0) - out, 0), nowIso(), String(bookId));
   }
   private routineConflictCheck(candidate: Row, user: SessionUser, excludeId?: string): void {
     const res = academicModule.checkRoutineConflicts(this.db, {
@@ -1744,21 +1963,33 @@ export class MerqoCmService {
       notices: count('notices', `AND status='Published'${branch ? ' AND (branch_id=? OR branch_id IS NULL)' : ''}`, bArgs),
     };
     const billed = sum(`SELECT COALESCE(SUM(amount-discount+fine),0) v FROM invoices
-      WHERE institute_id=? AND deleted_at IS NULL AND period=? ${bSql}`, inst, month, ...bArgs);
+      WHERE institute_id=? AND deleted_at IS NULL AND status<>'Cancelled' AND period=? ${bSql}`, inst, month, ...bArgs);
+    // Payments carry no branch: scope collections through the student's branch.
+    const payBranch = branch
+      ? ` AND student_id IN (SELECT id FROM students WHERE institute_id=? AND (branch_id=? OR branch_id IS NULL))` : '';
+    const payArgs = branch ? [inst, branch] : [];
     const collectedMonth = sum(`SELECT COALESCE(SUM(amount),0) v FROM payments
-      WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND substr(date,1,7)=?`, inst, month);
+      WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND substr(date,1,7)=?${payBranch}`, inst, month, ...payArgs);
     const collectedToday = sum(`SELECT COALESCE(SUM(amount),0) v FROM payments
-      WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND date=?`, inst, day);
+      WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND date=?${payBranch}`, inst, day, ...payArgs);
     const due = sum(`SELECT COALESCE(SUM(MAX(amount-discount+fine-paid,0)),0) v FROM invoices
       WHERE institute_id=? AND deleted_at IS NULL AND status IN ('Unpaid','Partial') ${bSql}`, inst, ...bArgs);
     const expensesMonth = sum(`SELECT COALESCE(SUM(amount),0) v FROM expenses
       WHERE institute_id=? AND deleted_at IS NULL AND kind='Expense' AND substr(date,1,7)=? ${bSql}`, inst, month, ...bArgs);
-    const payrollDue = sum(`SELECT COALESCE(SUM(MAX(net-paid,0)),0) v FROM payroll
+    const payrollDue = branch ? sum(`SELECT COALESCE(SUM(MAX(net-paid,0)),0) v FROM payroll
+      WHERE institute_id=? AND deleted_at IS NULL AND status IN ('Generated','Partial')
+      AND ((person_type='Teacher' AND person_id IN (SELECT id FROM teachers WHERE institute_id=? AND (branch_id=? OR branch_id IS NULL)))
+        OR (person_type='Staff' AND person_id IN (SELECT id FROM staff WHERE institute_id=? AND (branch_id=? OR branch_id IS NULL))))`,
+      inst, inst, branch, inst, branch)
+      : sum(`SELECT COALESCE(SUM(MAX(net-paid,0)),0) v FROM payroll
       WHERE institute_id=? AND deleted_at IS NULL AND status IN ('Generated','Partial')`, inst);
     const accountBalance = sum(`SELECT COALESCE(SUM(balance),0) v FROM accounts
-      WHERE institute_id=? AND deleted_at IS NULL AND status='Active'`, inst);
+      WHERE institute_id=? AND deleted_at IS NULL AND status='Active'
+      ${branch ? 'AND (branch_id=? OR branch_id IS NULL)' : ''}`, inst, ...bArgs);
     const attRows = this.all(`SELECT status, COUNT(*) c FROM attendance
-      WHERE institute_id=? AND deleted_at IS NULL AND date=? AND person_type='Student' GROUP BY status`, inst, day);
+      WHERE institute_id=? AND deleted_at IS NULL AND date=? AND person_type='Student'
+      ${branch ? 'AND (batch_id IN (SELECT id FROM batches WHERE institute_id=? AND (branch_id=? OR branch_id IS NULL)) OR batch_id IS NULL)' : ''}
+      GROUP BY status`, inst, day, ...(branch ? [inst, branch] : []));
     const attendanceToday: Record<string, number> = { Present: 0, Absent: 0, Late: 0, Leave: 0, Excused: 0, total: 0 };
     for (const r of attRows) { attendanceToday[String(r.status)] = Number(r.c); attendanceToday.total += Number(r.c); }
     const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
@@ -1773,9 +2004,9 @@ export class MerqoCmService {
       const dt = new Date(); dt.setMonth(dt.getMonth() - back);
       const m = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
       monthlySeries.push({ month: m,
-        billed: sum(`SELECT COALESCE(SUM(amount-discount+fine),0) v FROM invoices WHERE institute_id=? AND deleted_at IS NULL AND period=?`, inst, m),
-        collected: sum(`SELECT COALESCE(SUM(amount),0) v FROM payments WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND substr(date,1,7)=?`, inst, m),
-        expenses: sum(`SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE institute_id=? AND deleted_at IS NULL AND kind='Expense' AND substr(date,1,7)=?`, inst, m) });
+        billed: sum(`SELECT COALESCE(SUM(amount-discount+fine),0) v FROM invoices WHERE institute_id=? AND deleted_at IS NULL AND status<>'Cancelled' AND period=? ${bSql}`, inst, m, ...bArgs),
+        collected: sum(`SELECT COALESCE(SUM(amount),0) v FROM payments WHERE institute_id=? AND deleted_at IS NULL AND status='Completed' AND substr(date,1,7)=?${payBranch}`, inst, m, ...payArgs),
+        expenses: sum(`SELECT COALESCE(SUM(amount),0) v FROM expenses WHERE institute_id=? AND deleted_at IS NULL AND kind='Expense' AND substr(date,1,7)=? ${bSql}`, inst, m, ...bArgs) });
     }
     const attendanceSeries = [];
     for (let back = 6; back >= 0; back--) {
@@ -1804,22 +2035,26 @@ export class MerqoCmService {
     if (gap.overdueComplaints) notifications.push({ type: 'complaint', message: 'Overdue complaints', count: gap.overdueComplaints });
     if (gap.lowStockItems) notifications.push({ type: 'stock', message: 'Low stock items', count: gap.lowStockItems });
     if (counts.enquiriesNew) notifications.push({ type: 'enquiry', message: 'Enquiries need follow-up', count: counts.enquiriesNew });
-    if (due > 0) notifications.push({ type: 'due', message: 'Outstanding fee dues', count: due });
+    if (due > 0 && hasPermission(user.permissions, 'finance', 'view')) notifications.push({ type: 'due', message: 'Outstanding fee dues', count: due });
     if (counts.upcomingExams) notifications.push({ type: 'exam', message: 'Upcoming examinations', count: counts.upcomingExams });
+    const canFinance = hasPermission(user.permissions, 'finance', 'view');
+    const fin = (n: number) => (canFinance ? n : 0);
     return {
       date: day, weekday, counts,
-      finance: { billedThisMonth: billed, collectedThisMonth: collectedMonth, collectedToday,
-        dueTotal: due, expensesThisMonth: expensesMonth, payrollDue, accountBalance,
-        netThisMonth: collectedMonth - expensesMonth },
+      finance: { billedThisMonth: fin(billed), collectedThisMonth: fin(collectedMonth),
+        collectedToday: fin(collectedToday), dueTotal: fin(due),
+        expensesThisMonth: fin(expensesMonth), payrollDue: fin(payrollDue),
+        accountBalance: fin(accountBalance), netThisMonth: fin(collectedMonth - expensesMonth) },
       // flat aliases for renderer convenience
       totalStudents: counts.students, totalTeachers: counts.teachers, totalBatches: counts.batches,
-      collectedToday, collectedThisMonth: collectedMonth, dueTotal: due,
+      collectedToday: fin(collectedToday), collectedThisMonth: fin(collectedMonth), dueTotal: fin(due),
       attendanceToday, todayClasses,
       upcomingExams: pubAll(this.all(`SELECT * FROM exams WHERE institute_id=? AND deleted_at IS NULL
         AND date>=? ORDER BY date, start_time LIMIT 10`, inst, day)),
-      recentPayments: pubAll(this.all(`SELECT p.*, s.name AS student_name FROM payments p
+      recentPayments: canFinance ? pubAll(this.all(`SELECT p.*, s.name AS student_name FROM payments p
         LEFT JOIN students s ON s.id=p.student_id WHERE p.institute_id=? AND p.deleted_at IS NULL
-        ORDER BY p.date DESC, p.created_at DESC LIMIT 10`, inst)),
+        ${branch ? 'AND (s.branch_id=? OR s.branch_id IS NULL)' : ''}
+        ORDER BY p.date DESC, p.created_at DESC LIMIT 10`, inst, ...bArgs)) : [],
       recentEnquiries: pubAll(this.all(`SELECT * FROM enquiries WHERE institute_id=? AND deleted_at IS NULL
         ORDER BY created_at DESC LIMIT 10`, inst)),
       notices: pubAll(this.all(`SELECT * FROM notices WHERE institute_id=? AND deleted_at IS NULL
@@ -1827,7 +2062,8 @@ export class MerqoCmService {
       enrollmentByCourse: this.all(`SELECT c.name AS course, COUNT(e.id) AS students FROM courses c
         LEFT JOIN enrollments e ON e.course_id=c.id AND e.deleted_at IS NULL AND e.status='Active'
         WHERE c.institute_id=? AND c.deleted_at IS NULL GROUP BY c.id ORDER BY students DESC LIMIT 10`, inst),
-      monthlySeries, attendanceSeries, notifications, gap,
+      monthlySeries: canFinance ? monthlySeries : monthlySeries.map((m) => ({ ...m, billed: 0, collected: 0, expenses: 0 })),
+      attendanceSeries, notifications, gap,
       institute: pub(this.instituteById(inst)),
     };
   }
@@ -1859,6 +2095,19 @@ export class MerqoCmService {
   }
   private reportRun(p: Params, user: SessionUser, csv: boolean): unknown {
     const name = String(p.name ?? p.report ?? 'due-list');
+    // reports:view alone must not expose another module's data (a Teacher
+    // with reports:view cannot pull the fee due list).
+    const reportModule: Record<string, string> = {
+      'due-list': 'finance', dues: 'finance', collection: 'finance',
+      collections: 'finance', expenses: 'finance', 'defaulter-ageing': 'finance',
+      students: 'people', 'attendance-summary': 'academic',
+      'enquiry-funnel': 'admission', 'absence-streaks': 'academic',
+      'syllabus-coverage': 'academic',
+    };
+    const needed = reportModule[name] ?? 'finance'; // delegate reports are finance
+    if (!hasPermission(user.permissions, needed, 'view')) {
+      throw new ApiError(`You do not have permission (${needed}:view) for report ${name}.`, 'FORBIDDEN');
+    }
     const inst = user.instituteId;
     const from = toLatinDigits(String(p.from ?? `${today().slice(0, 7)}-01`)),
       to = toLatinDigits(String(p.to ?? today()));
@@ -1877,12 +2126,15 @@ export class MerqoCmService {
       rows = this.all(`SELECT p.date, p.receipt_no, s.name AS student, p.method, p.amount, p.reference
         FROM payments p LEFT JOIN students s ON s.id=p.student_id
         WHERE p.institute_id=? AND p.deleted_at IS NULL AND p.status='Completed' AND p.date BETWEEN ? AND ?
-        ORDER BY p.date`, inst, from, to);
+        ${scope ? 'AND (s.branch_id=? OR s.branch_id IS NULL)' : ''}
+        ORDER BY p.date`, inst, from, to, ...bArgs);
       columns = ['date', 'receipt_no', 'student', 'method', 'amount', 'reference'];
     } else if (name === 'attendance-summary') {
       rows = this.all(`SELECT date, status, COUNT(*) AS count FROM attendance
         WHERE institute_id=? AND deleted_at IS NULL AND date BETWEEN ? AND ?
-        GROUP BY date, status ORDER BY date`, inst, from, to);
+        ${scope ? 'AND (batch_id IN (SELECT id FROM batches WHERE institute_id=? AND (branch_id=? OR branch_id IS NULL)) OR batch_id IS NULL)' : ''}
+        GROUP BY date, status ORDER BY date`, inst, from, to,
+        ...(scope ? [inst, scope] : []));
       columns = ['date', 'status', 'count'];
     } else if (name === 'students') {
       rows = this.all(`SELECT name, roll, phone, guardian_phone, class_level, status FROM students
@@ -1907,6 +2159,9 @@ export class MerqoCmService {
       return csv ? { csv: toCsv(['report'], [{ report: JSON.stringify(data) }]).replace(/^\uFEFF/, ''), filename: `${name}.csv` }
         : { name, data };
     } else {
+      if (scope) {
+        throw new ApiError('Institute-wide finance reports are not available to branch-restricted users.', 'FORBIDDEN');
+      }
       // Delegate finance reports by name (profitAndLoss, trialBalance, ...).
       const finance = financeModule;
       const fn = (finance.createFinance(this.db) as Row)[name] ?? (finance as Row)[name];
@@ -1994,7 +2249,12 @@ export class MerqoCmService {
     }
     const name = path.basename(String(p.filename ?? p.path ?? ''));
     if (!name) throw new ApiError('Backup id or filename is required', 'VALIDATION');
-    return path.join(this.backupDir(), name); // basename only: no traversal
+    // A filename alone must not reach another institute's backup on this
+    // device: it has to be a backup recorded for the caller's institute.
+    const row = this.one('SELECT * FROM backups WHERE filename=? AND institute_id=?',
+      name, user.instituteId);
+    if (!row) throw new ApiError('Backup not found', 'NOT_FOUND');
+    return String(row.path);
   }
   private backupVerify(p: Params, user: SessionUser): Row {
     let file: string;
@@ -2032,6 +2292,12 @@ export class MerqoCmService {
     if (!verify.ok) {
       cleanupTemp();
       throw new ApiError(`Backup verification failed: ${verify.integrity}`, 'INVALID_BACKUP');
+    }
+    if (verify.schemaVersion > SCHEMA_VERSION) {
+      cleanupTemp();
+      throw new ApiError(
+        `Backup schema v${verify.schemaVersion} is newer than this app (v${SCHEMA_VERSION}). Update MERQO CM first.`,
+        'INVALID_BACKUP');
     }
     // Backups carry no licence binding (D-10); this device's own activation
     // is preserved across a same-device restore, while a fresh install
@@ -2185,6 +2451,24 @@ export class MerqoCmService {
           const row: Row = {};
           for (const [k, v] of Object.entries(raw)) if (cols.has(k)) row[k] = v;
           if (!row.id) continue;
+          // A crafted payload must not smuggle negative money past the
+          // finance invariants (expenses/allocations may be negative only
+          // as reversal rows, which is their documented shape).
+          const nonNegativeCols: Record<string, string[]> = {
+            invoices: ['amount', 'discount', 'fine', 'paid'],
+            payments: ['amount'],
+            payroll: ['base', 'bonus', 'deduction', 'advance', 'net', 'paid'],
+            accounts: ['opening_balance'],
+            ledger_entries: ['debit', 'credit'],
+          };
+          for (const col of nonNegativeCols[table] ?? []) {
+            if (row[col] !== undefined && row[col] !== null
+                && (!Number.isInteger(Number(row[col])) || Number(row[col]) < 0)) {
+              throw new ApiError(
+                `Branch import refused: ${table}.${col} must be non-negative integer paisa.`,
+                'VALIDATION');
+            }
+          }
           // Never hijack another institute's row by id collision.
           if (cols.has('institute_id')) {
             const existing = this.one(`SELECT institute_id FROM ${table} WHERE id=?`, row.id);
@@ -2256,6 +2540,26 @@ export class MerqoCmService {
       branchId: scope ?? p.branchId ?? p.branch_id ?? undefined,
       branch_id: scope ?? p.branch_id ?? p.branchId ?? undefined };
     delete opts._token; delete opts._idem; delete opts._idempotencyKey;
+    if (scope) {
+      // Branch-restricted users cannot act on another branch's student/batch
+      // through delegate methods either (generic CRUD already enforces this).
+      const studentId = p.studentId ?? p.student_id;
+      if (studentId) {
+        const stu = this.one('SELECT branch_id FROM students WHERE id=? AND institute_id=? AND deleted_at IS NULL',
+          String(studentId), inst);
+        if (stu?.branch_id && String(stu.branch_id) !== scope) {
+          throw new ApiError('That student belongs to another branch', 'FORBIDDEN');
+        }
+      }
+      const batchId = p.batchId ?? p.batch_id ?? p.toBatchId ?? p.targetBatchId;
+      if (batchId) {
+        const bat = this.one('SELECT branch_id FROM batches WHERE id=? AND institute_id=? AND deleted_at IS NULL',
+          String(batchId), inst);
+        if (bat?.branch_id && String(bat.branch_id) !== scope) {
+          throw new ApiError('That batch belongs to another branch', 'FORBIDDEN');
+        }
+      }
+    }
     let result: unknown;
     if (prefix === 'print') {
       result = this.printOp(mod, action, p, user);
@@ -2328,6 +2632,34 @@ export class MerqoCmService {
     const name = aliases[action] ?? action;
     const fn = fin?.[name] ?? mod[name];
     if (typeof fn !== 'function') throw new ApiError(`Unknown finance method: ${action}`, 'UNKNOWN_METHOD');
+    // Id-based finance operations take a bare id in the delegate: verify the
+    // target belongs to the caller's institute (and branch) here, or a user
+    // of institute A could refund/cancel/waive institute B's records by id.
+    const targetTable: Record<string, string> = {
+      refundPayment: 'payments', reversePayment: 'payments',
+      cancelInvoice: 'invoices', applyWaiver: 'invoices', applyDiscount: 'invoices',
+      applyFine: 'invoices', applyAdjustment: 'invoices',
+      reverseExpense: 'expenses', payPayroll: 'payroll',
+    };
+    if (targetTable[name]) {
+      const targetId = String(opts.paymentId ?? opts.payment_id ?? opts.invoiceId
+        ?? opts.invoice_id ?? opts.payrollId ?? opts.payroll_id ?? opts.id ?? '');
+      const row = targetId ? this.one(
+        `SELECT * FROM ${targetTable[name]} WHERE id=? AND institute_id=? AND deleted_at IS NULL`,
+        targetId, inst) : null;
+      if (!row) throw new ApiError('Record not found', 'NOT_FOUND');
+      const scope = this.branchScope(user);
+      if (scope) {
+        let rowBranch = row.branch_id ?? null;
+        if (!rowBranch && row.student_id) {
+          rowBranch = this.one('SELECT branch_id FROM students WHERE id=? AND institute_id=?',
+            String(row.student_id), inst)?.branch_id ?? null;
+        }
+        if (rowBranch && String(rowBranch) !== scope) {
+          throw new ApiError('That record belongs to another branch', 'FORBIDDEN');
+        }
+      }
+    }
     const input: Row = { ...opts, institute_id: inst,
       student_id: opts.student_id ?? opts.studentId, invoice_id: opts.invoice_id ?? opts.invoiceId,
       account_id: opts.account_id ?? opts.accountId, branch_id: this.branchScope(user) ?? opts.branch_id ?? opts.branchId,
@@ -2381,8 +2713,11 @@ export class MerqoCmService {
   }
   private rowById(table: string, idv: unknown, user: SessionUser): Row | null {
     if (!idv) return null;
-    return this.one(`SELECT * FROM ${table} WHERE id=? AND institute_id=? AND deleted_at IS NULL`,
+    const row = this.one(`SELECT * FROM ${table} WHERE id=? AND institute_id=? AND deleted_at IS NULL`,
       String(idv), user.instituteId) ?? null;
+    const scope = this.branchScope(user);
+    if (row && scope && row.branch_id && String(row.branch_id) !== scope) return null;
+    return row;
   }
   private printOp(mod: any, action: string, p: Params, user: SessionUser): unknown {
     const render = mod.renderPrintDocument ?? mod.renderPrint ?? mod.default;

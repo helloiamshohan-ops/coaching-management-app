@@ -4,6 +4,45 @@ All notable changes to MERQO Coaching Management Suite are recorded here.
 The release workflow extracts the section matching the pushed tag
 (`## [x.y.z]`) as the GitHub Release notes.
 
+## [0.2.1] - 2026-12-22
+
+Owner screenshot defect fixes (v0.2.0 demo on owner laptop).
+
+### Changed
+- Distinct MERQO CM theme: deep academic indigo/navy sidebar, amber/gold
+  accents, cool blue-grey content — different appearance from MERQO ES
+  emerald, same rules/layout/logo.
+
+### Added
+- Full in-depth audit from scratch (backend calculations/RBAC/isolation,
+  ~1,100 UI controls click-through, print/license/demo/generator):
+  ~150 defects found and fixed with regression tests (240 tests).
+- Market research wave 2 (BD + global rivals): 19 more features —
+  coupons, referrals, trial classes, feedback, doubt queue, early
+  warning, routine generator, cheque register, vendors/PO, visitor
+  log, leave balances, discount approvals, result recheck, asset
+  depreciation, birthdays, budgets, WhatsApp click-to-chat, badges.
+- All 32 A4 documents redesigned as a classic premium brand system
+  (navy/amber, serif masthead, certificate frame/seal, footer refs).
+- README value-for-money positioning vs monthly cloud rivals.
+
+### Fixed
+- Demo dashboard Today is rich on any date: payments, attendance,
+  classes (including Friday), exam, event and enquiries dated today,
+  refreshed idempotently on demo launch so an old demo database rolls
+  forward instead of showing ৳0/empty widgets.
+- Dashboard KPI duplication removed; widget headers no longer clip
+  icon or View all; Students-by-Course axis labels no longer overlap
+  or overflow; compact empty states instead of void widgets.
+- Topbar search placeholder/Ctrl K badge overlap, Sign Out shown in
+  no-login demo, duplicated footer identity, sidebar greeting wrap.
+- Table headers wrap instead of clipping, sticky Actions shadow only
+  when scrolled, density toggle named Comfortable.
+- Enquiry Funnel nav/title match, duplicated Batch Waitlist removed,
+  Promote Next states explained instead of dead-looking.
+- Print Studio: document search at top, grouped equal-height cards,
+  preview empty state instead of giant white void, controls pinned.
+
 ## [0.2.0] - 2026-12-21
 
 Owner-test build after the v0.1.0 UI review (scored 10/100). Not yet

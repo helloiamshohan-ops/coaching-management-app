@@ -22,9 +22,11 @@
           "x64"
         ]
       }
-    ]
+    ],
+    "requestedExecutionLevel": "asInvoker"
   },
   "portable": {
     "artifactName": "MERQO-CM-License-Generator-${version}.exe"
-  }
+  },
+  "copyright": "Copyright (c) 2026 Shohan Khan, MERQO Online. All rights reserved."
 }

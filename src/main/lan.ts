@@ -65,6 +65,10 @@ export class LanHost {
       }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { method?: string; params?: Record<string, unknown> };
       if (!body.method || typeof body.method !== 'string') { send(400, { ok: false, error: 'method is required' }); return; }
+      if (body.params !== undefined
+          && (typeof body.params !== 'object' || body.params === null || Array.isArray(body.params))) {
+        send(400, { ok: false, error: 'params must be an object' }); return;
+      }
       if (LAN_BLOCKED(body.method)) {
         send(403, { ok: false, error: 'This method is only available on the host PC itself.', code: 'HOST_ONLY' }); return;
       }

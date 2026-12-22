@@ -144,7 +144,13 @@ export const timesOverlap = (aS: number, aE: number, bS: number, bE: number): bo
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export function assertDate(value: unknown, label = 'date'): string {
   const v = toLatinDigits(value).trim();
-  if (!DATE_RE.test(v) || Number.isNaN(Date.parse(v))) fail('INVALID_DATE', `${label} must be YYYY-MM-DD, got "${value}"`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  const real = m && (() => {
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    return dt.getUTCFullYear() === Number(m[1]) && dt.getUTCMonth() === Number(m[2]) - 1
+      && dt.getUTCDate() === Number(m[3]);
+  })();
+  if (!real) fail('INVALID_DATE', `${label} must be a real YYYY-MM-DD date, got "${value}"`);
   return v;
 }
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -404,6 +410,9 @@ export function bulkMarkAttendance(db: Db, opts: {
   const instituteId = requireInstitute(opts.instituteId);
   const date = assertDate(opts.date, 'attendance date');
   const personType = opts.personType ?? 'Student';
+  if (!['Student', 'Teacher', 'Staff'].includes(personType)) {
+    fail('INVALID_PERSON_TYPE', `Unknown person type "${personType}"`);
+  }
   const batchId = opts.batchId ?? null;
   if (batchId) fetchScoped(db, 'batches', instituteId, batchId, 'Batch');
   const byPerson = new Map<string, AttendanceEntry>();
@@ -414,6 +423,13 @@ export function bulkMarkAttendance(db: Db, opts: {
   }
   return tx(db, () => {
     const s = scope(db, 'attendance', instituteId);
+    const personTable = personType === 'Teacher' ? 'teachers'
+      : personType === 'Staff' ? 'staff' : 'students';
+    for (const e of byPerson.values()) {
+      fetchScoped(db, personTable, instituteId, String(e.personId), personType);
+      // NB: batch attendance for a not-yet-enrolled (trial) student is a
+      // supported workflow, so enrollment is not required here.
+    }
     let inserted = 0, updated = 0;
     for (const e of byPerson.values()) {
       const existing = get(db,
@@ -875,7 +891,11 @@ export function recordMarks(db: Db, opts: {
   const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
   return tx(db, () => {
     const s = scope(db, 'marks', instituteId);
-    const results = (opts.entries ?? []).map((e) => {
+    const byStudent = new Map<string, (typeof opts.entries)[number]>();
+    for (const e of opts.entries ?? []) {
+      if (e?.studentId) byStudent.set(String(e.studentId), e); // last wins, counted once
+    }
+    const results = [...byStudent.values()].map((e) => {
       if (!e.studentId) fail('INVALID_ENTRY', 'Marks entry is missing studentId');
       fetchScoped(db, 'students', instituteId, e.studentId, 'Student');
       const computed = computeMarkTotal(e, {
@@ -883,6 +903,10 @@ export function recordMarks(db: Db, opts: {
         negativePerWrong: exam.negative_mark, marksPerCorrect: opts.marksPerCorrect,
         graceCap: opts.graceCap, graceOnlyToPass: opts.graceOnlyToPass,
       });
+      if (computed.overFull) {
+        fail('INVALID_MARKS',
+          `Mark components for student ${e.studentId} exceed the exam full marks (${exam.full_marks})`);
+      }
       const row: Row = {
         exam_id: opts.examId, student_id: e.studentId,
         written: e.written ?? null, mcq: e.mcq ?? null, practical: e.practical ?? null,
@@ -1033,6 +1057,7 @@ export function buildQuestionPaper(db: Db, opts: {
 } {
   const instituteId = requireInstitute(opts.instituteId);
   if (!String(opts.title ?? '').trim()) fail('INVALID_TITLE', 'Paper title is required');
+  if (opts.examId) fetchScoped(db, 'exams', instituteId, String(opts.examId), 'Exam');
   const seed = String(opts.seed ?? `${opts.title}:${nowIso()}`);
   const mode = opts.mode ?? (opts.questionIds?.length ? 'manual' : 'random');
   const s = scope(db, 'questions', instituteId);
@@ -1042,6 +1067,9 @@ export function buildQuestionPaper(db: Db, opts: {
   if (mode === 'manual') {
     const ids = opts.questionIds ?? [];
     if (!ids.length) fail('NO_QUESTIONS', 'Manual paper needs questionIds');
+    if (new Set(ids.map(String)).size !== ids.length) {
+      fail('DUPLICATE_QUESTION', 'Manual paper lists the same question more than once');
+    }
     const byId = new Map(all(db, `SELECT * FROM questions WHERE 1=1${s.sql}`, s.params)
       .map((r) => [String(r.id), r]));
     const missing = ids.filter((id) => !byId.has(String(id)));
@@ -1306,7 +1334,7 @@ export function submitMcqAttempt(db: Db, opts: {
     const test = fetchScoped(db, 'mcq_tests', instituteId, String(attempt.test_id), 'MCQ test');
     const stored = parseJsonObject(attempt.answers);
     const submittedAt = opts.at ?? nowIso();
-    if (opts.enforceDeadline && Number(test.duration_min) > 0) {
+    if (opts.enforceDeadline !== false && Number(test.duration_min) > 0) {
       const startMs = Date.parse(String(stored.startedAt ?? attempt.created_at));
       const deadline = startMs + Number(test.duration_min) * 60000 + (opts.graceSeconds ?? 0) * 1000;
       if (!Number.isNaN(startMs) && Date.parse(submittedAt) > deadline) {
@@ -1316,6 +1344,11 @@ export function submitMcqAttempt(db: Db, opts: {
     const order = parseJsonArray(stored.order).map(String);
     const ids = order.length ? order : parseJsonArray(test.question_ids).map(String);
     const questions = loadQuestionsByIds(db, instituteId, ids);
+    for (const q of questions) {
+      if (resolveAnswerIndex(q.answer, parseOptions(q.options)) === null) {
+        fail('INVALID_ANSWER_KEY', `Question ${q.id} has no resolvable correct answer; fix the question bank first`);
+      }
+    }
     const scored = scoreMcq(questions, opts.answers, {
       negativeMark: test.negative_mark, floorZero: opts.floorZero,
     });
@@ -1667,9 +1700,11 @@ export function nextCertificateNo(db: Db, opts: {
   const instituteId = requireInstitute(opts.instituteId);
   const prefix = (opts.prefix ?? 'MEDH').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'MEDH';
   const year = opts.year ?? new Date().getFullYear();
-  const s = scope(db, 'certificates', instituteId);
-  const rows = all(db, `SELECT cert_no FROM certificates WHERE cert_no LIKE ?${s.sql}`,
-    [`${prefix}-${year}-%`, ...s.params]);
+  // Include soft-deleted rows: a deleted certificate's number is never reused.
+  const rows = tableColumns(db, 'certificates').has('institute_id')
+    ? all(db, 'SELECT cert_no FROM certificates WHERE cert_no LIKE ? AND institute_id=?',
+        [`${prefix}-${year}-%`, instituteId])
+    : all(db, 'SELECT cert_no FROM certificates WHERE cert_no LIKE ?', [`${prefix}-${year}-%`]);
   let max = 0;
   for (const r of rows) {
     const m = new RegExp(`^${prefix}-${year}-(\\d+)$`).exec(String(r.cert_no ?? ''));
@@ -1688,6 +1723,7 @@ export function issueCertificate(db: Db, opts: {
   const issuedOn = opts.issuedOn ? assertDate(opts.issuedOn, 'issuedOn') : nowIso().slice(0, 10);
   return tx(db, () => {
     fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+    if (opts.courseId) fetchScoped(db, 'courses', instituteId, String(opts.courseId), 'Course');
     if (!opts.allowDuplicate) {
       const s = scope(db, 'certificates', instituteId);
       const dupe = get(db,
@@ -1907,7 +1943,10 @@ export function splitBatch(db: Db, opts: {
           assistant_id: source.assistant_id, branch_id: source.branch_id,
           room_id: source.room_id, start_date: source.start_date, end_date: source.end_date,
           capacity: source.capacity, fee: source.fee, status: 'Active',
-          ...g.newBatch,
+          // Only safe overrides: never id/institute_id/deleted_at from client.
+          ...(g.newBatch!.teacher_id ? { teacher_id: g.newBatch!.teacher_id } : {}),
+          ...(g.newBatch!.room_id ? { room_id: g.newBatch!.room_id } : {}),
+          ...(g.newBatch!.capacity !== undefined ? { capacity: g.newBatch!.capacity } : {}),
         });
         target = fetchScoped(db, 'batches', instituteId, id, 'Batch');
         created = true;
@@ -2318,6 +2357,7 @@ export function assignExamDuty(db: Db, opts: {
   const instituteId = requireInstitute(opts.instituteId);
   const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
   fetchScoped(db, 'teachers', instituteId, opts.teacherId, 'Teacher');
+  if (opts.roomId) fetchScoped(db, 'classrooms', instituteId, String(opts.roomId), 'Room');
   const conflicts: string[] = [];
   const sameExam = scopedRows(db, 'exam_duties', instituteId,
     "exam_id=? AND teacher_id=? AND status<>'Cancelled'", [opts.examId, opts.teacherId]);
@@ -2341,6 +2381,20 @@ export function assignExamDuty(db: Db, opts: {
           return s !== null && e !== null && timesOverlap(start, end, s, e);
         });
       if (clash) conflicts.push('Teacher has a class at the exam time');
+      const otherDuties = scopedRows(db, 'exam_duties', instituteId,
+        "teacher_id=? AND status<>'Cancelled'", [opts.teacherId])
+        .filter((d) => String(d.exam_id) !== String(opts.examId));
+      for (const d of otherDuties) {
+        const other = scopedRows(db, 'exams', instituteId, 'id=?', [String(d.exam_id)])[0];
+        if (!other || String(other.date ?? '').slice(0, 10) !== examDate) continue;
+        const os = timeToMinutes(other.start_time);
+        if (os === null) continue;
+        const oe = os + Math.max(Number(other.duration_min ?? 60), 1);
+        if (timesOverlap(start, end, os, oe)) {
+          conflicts.push('Teacher already has invigilation duty in another exam at this time');
+          break;
+        }
+      }
     }
   }
   if (conflicts.length) fail('DUTY_CONFLICT', conflicts.join('; '));
@@ -2468,7 +2522,19 @@ export function scanAdmitEntry(db: Db, opts: {
     }
   }
   if (!student) return { ok: false, status: 'unknown', code, message: 'Unknown code — no student found' };
+  if (['Archived', 'Dropped', 'Transferred'].includes(String(student.status ?? 'Active'))) {
+    return { ok: false, status: 'inactive', code, student,
+      message: `Student is ${student.status} — entry not recorded` };
+  }
+  if (enrollment && String(enrollment.status) !== 'Active') {
+    return { ok: false, status: 'inactive', code, student, enrollment,
+      message: 'Enrollment is not active — entry not recorded' };
+  }
   const batchId = opts.batchId ?? exam?.batch_id ?? enrollment?.batch_id ?? null;
+  if (batchId && enrollment && String(enrollment.batch_id) !== String(batchId)) {
+    return { ok: false, status: 'wrong-batch', code, student, enrollment,
+      message: 'Student is not enrolled in this batch — entry not recorded' };
+  }
   const prior = scopedRows(db, 'exam_entries', instituteId,
     "student_id=? AND date=? AND status='Entered'", [String(student.id), date])
     .filter((e) => (opts.examId ? String(e.exam_id) === String(opts.examId) : !e.exam_id));
@@ -2561,7 +2627,12 @@ export function promoteWaitlist(db: Db, opts: {
   const instituteId = requireInstitute(opts.instituteId);
   const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
   expireWaitlistOffers(db, { instituteId, asOf: opts.date ?? todayLocal() });
-  assertCapacity(db, instituteId, batch, 1);
+  // Outstanding offers reserve their seats: offering the last seat twice
+  // would promise it to two families.
+  const reserved = scopedRows(db, 'waitlist', instituteId,
+    "batch_id=? AND status='Offered'", [opts.batchId])
+    .filter((r) => String(r.id) !== String(opts.waitlistId ?? '')).length;
+  assertCapacity(db, instituteId, batch, 1 + reserved);
   const queue = scopedRows(db, 'waitlist', instituteId,
     "batch_id=? AND status IN ('Waiting','Offered')", [opts.batchId])
     .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0)
@@ -2578,6 +2649,10 @@ export function promoteWaitlist(db: Db, opts: {
     return { promoted: false, offered: true, waitlistId: String(entryRow.id),
       name: entryRow.name ?? null, phone: entryRow.phone ?? null, offerExpiresOn: expires,
       message: 'Seat offered — create the student record, then promote again' };
+  }
+  if (activeEnrollments(db, instituteId, 'student_id=? AND batch_id=?',
+      [String(entryRow.student_id), opts.batchId]).length) {
+    fail('ALREADY_ENROLLED', 'Student is already actively enrolled in this batch');
   }
   return tx(db, () => {
     let admissionId: string | null = null;
@@ -2809,6 +2884,13 @@ export function assignSubstitution(db: Db, opts: {
   if (String(opts.absentTeacherId) === String(opts.substituteTeacherId)) {
     fail('VALIDATION', 'Substitute must be a different teacher');
   }
+  fetchScoped(db, 'teachers', instituteId, String(opts.absentTeacherId), 'Teacher');
+  fetchScoped(db, 'teachers', instituteId, String(opts.substituteTeacherId), 'Teacher');
+  if (opts.batchId) fetchScoped(db, 'batches', instituteId, String(opts.batchId), 'Batch');
+  if (opts.subjectId) fetchScoped(db, 'subjects', instituteId, String(opts.subjectId), 'Subject');
+  if (opts.status && !['Planned', 'Confirmed', 'Completed', 'Cancelled'].includes(opts.status)) {
+    fail('INVALID_STATUS', `Unknown substitution status "${opts.status}"`);
+  }
   const routine = opts.routineId
     ? fetchScoped(db, 'routines', instituteId, opts.routineId, 'Routine') : null;
   const startTime = opts.startTime ?? routine?.start_time ?? null;
@@ -2873,6 +2955,8 @@ export function generateMeetingSlots(db: Db, opts: {
   const created: Row[] = []; let skipped = 0; let cursor = start as number;
   for (const studentId of studentIds) {
     if (existing.has(String(studentId))) { skipped++; continue; }
+    existing.add(String(studentId));
+    if (cursor >= 24 * 60) fail('INVALID_TIME', 'Meeting slots run past midnight — split the meeting');
     const student = fetchScoped(db, 'students', instituteId, String(studentId), 'Student');
     const guardian = student.guardian_id ? guardians.get(String(student.guardian_id)) : null;
     const slotTime = minutesToTime(cursor); cursor += minutesPer;
@@ -3138,6 +3222,9 @@ export function assignTransport(db: Db, opts: {
   const existing = scopedRows(db, 'transport_assignments', instituteId,
     "student_id=? AND route_id=? AND status='Active'", [opts.studentId, opts.routeId])[0];
   if (existing) return { ...existing, duplicate: true, warning: cap.warning };
+  const otherRoute = scopedRows(db, 'transport_assignments', instituteId,
+    "student_id=? AND status='Active'", [opts.studentId])[0];
+  if (otherRoute) fail('ALREADY_ASSIGNED', 'Student already has an active transport assignment on another route');
   if (cap.full && !opts.force) fail('TRANSPORT_FULL', 'Vehicle is full on this route');
   const id = insertRow(db, 'transport_assignments', instituteId, {
     student_id: opts.studentId, route_id: opts.routeId,
@@ -3179,6 +3266,9 @@ export function allocateHostelBed(db: Db, opts: {
   if (active.some((a) => String(a.student_id) === String(opts.studentId))) {
     fail('ALREADY_ALLOCATED', 'Student already has an active bed in this room');
   }
+  const elsewhere = scopedRows(db, 'hostel_allocations', instituteId,
+    "student_id=? AND status='Active'", [opts.studentId]);
+  if (elsewhere.length) fail('ALREADY_ALLOCATED', 'Student already has an active hostel bed');
   if (Number(room.beds ?? 0) > 0 && active.length >= Number(room.beds)) {
     fail('HOSTEL_FULL', 'All beds in this room are allocated');
   }
@@ -3271,7 +3361,8 @@ export function registerModelTestStudent(db: Db, opts: {
     let n = taken.size + 1;
     while (taken.has(`MT-${String(n).padStart(3, '0')}`)) n++;
     const roll = `MT-${String(n).padStart(3, '0')}`;
-    const fee = Math.max(Math.trunc(Number(opts.fee ?? 0)), 0);
+    const fee = Number(opts.fee ?? 0);
+    if (!Number.isInteger(fee) || fee < 0) fail('VALIDATION', 'fee must be non-negative integer paisa');
     const id = insertRow(db, 'model_test_registrations', instituteId, {
       exam_id: opts.examId, student_id: student.id,
       name: student.name ?? opts.name ?? null, phone: opts.phone ?? student.phone ?? null,
@@ -3293,6 +3384,11 @@ export function convertModelTestRegistration(db: Db, opts: {
       duplicate: true };
   }
   const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  const already = activeEnrollments(db, instituteId, 'student_id=? AND batch_id=?',
+    [String(reg.student_id), opts.batchId])[0];
+  if (already) {
+    return { registrationId: opts.registrationId, enrollmentId: String(already.id), duplicate: true };
+  }
   assertCapacity(db, instituteId, batch, 1);
   const date = opts.date ? assertDate(opts.date, 'date') : todayLocal();
   return tx(db, () => {
@@ -3344,6 +3440,15 @@ export function submitOmrEntries(db: Db, opts: {
   const questions = loadQuestionsByIds(db, instituteId,
     parseJsonArray(test.question_ids).map(String));
   const students = nameMap(db, 'students', instituteId);
+  const entryIds = (opts.entries ?? []).map((e) => String(e.studentId));
+  if (new Set(entryIds).size !== entryIds.length) {
+    fail('DUPLICATE_ENTRY', 'OMR entries list the same student more than once');
+  }
+  for (const q of questions) {
+    if (resolveAnswerIndex(q.answer, parseOptions(q.options)) === null) {
+      fail('INVALID_ANSWER_KEY', `Question ${q.id} has no resolvable correct answer; fix the question bank first`);
+    }
+  }
   const results = tx(db, () => (opts.entries ?? []).map((entry) => {
     fetchScoped(db, 'students', instituteId, String(entry.studentId), 'Student');
     const indexes = parseOmrAnswers(entry.answers, questions.length);
@@ -3450,7 +3555,8 @@ export function dataHealth(db: Db, opts: { instituteId: string; asOf?: string })
       .filter((i) => String(i.status) !== 'Cancelled'
         && (!i.enrollment_id || !enrollmentIds.has(String(i.enrollment_id))))
       .map((i) => ({ id: i.id, invoiceNo: i.invoice_no, studentId: i.student_id })));
-  const bookIssues = scopedRows(db, 'book_issues', instituteId, "status='Issued'");
+  const bookIssues = scopedRows(db, 'book_issues', instituteId,
+    "status IN ('Issued','Overdue')");
   add('book-availability-mismatch', 'Library available copies do not match issues', 'warning',
     scopedRows(db, 'books', instituteId).filter((b) => {
       const issued = bookIssues.filter((i) => String(i.book_id) === String(b.id)).length;
@@ -3510,12 +3616,55 @@ export function mergeDuplicateStudents(db: Db, opts: {
   const merge = fetchScoped(db, 'students', instituteId, opts.mergeId, 'Student');
   return tx(db, () => {
     const moved: Record<string, number> = {};
+    // De-duplicate records that would collide under the kept student:
+    // same-exam marks, same-batch active enrollments, same-day attendance.
+    // The kept student's record wins; the duplicate's is retired, not moved.
+    const retire = (table: string, id: string, patch: Row) => {
+      if (tableColumns(db, table).has('deleted_at')) {
+        updateRow(db, table, id, { ...patch, deleted_at: nowIso() });
+      } else updateRow(db, table, id, patch);
+    };
+    if (tableExists(db, 'marks')) {
+      const keepExams = new Set(scopedRows(db, 'marks', instituteId, 'student_id=?',
+        [opts.keepId]).map((r) => String(r.exam_id)));
+      for (const r of scopedRows(db, 'marks', instituteId, 'student_id=?', [opts.mergeId])) {
+        if (keepExams.has(String(r.exam_id))) retire('marks', String(r.id), {});
+      }
+    }
+    if (tableExists(db, 'enrollments')) {
+      const keepBatches = new Set(scopedRows(db, 'enrollments', instituteId,
+        "student_id=? AND status='Active'", [opts.keepId]).map((r) => String(r.batch_id)));
+      for (const r of scopedRows(db, 'enrollments', instituteId,
+          "student_id=? AND status='Active'", [opts.mergeId])) {
+        if (keepBatches.has(String(r.batch_id))) {
+          updateRow(db, 'enrollments', String(r.id), { status: 'Transferred' });
+        }
+      }
+    }
+    if (tableExists(db, 'attendance')) {
+      const key = (r: Row) => `${r.batch_id ?? ''}|${r.date}`;
+      const keepDays = new Set(scopedRows(db, 'attendance', instituteId,
+        "person_type='Student' AND person_id=?", [opts.keepId]).map(key));
+      for (const r of scopedRows(db, 'attendance', instituteId,
+          "person_type='Student' AND person_id=?", [opts.mergeId])) {
+        if (keepDays.has(key(r))) retire('attendance', String(r.id), {});
+      }
+    }
     for (const [table, column] of MERGE_STUDENT_TABLES) {
       if (!tableExists(db, table) || !tableColumns(db, table).has(column)) continue;
       const s = scope(db, table, instituteId);
       const changes = run(db, `UPDATE ${table} SET ${column}=? WHERE ${column}=?${s.sql}`,
         [opts.keepId, opts.mergeId, ...s.params]);
       if (changes) moved[table] = changes;
+    }
+    // Payment allocations carry student_id too: without moving them the
+    // kept student's advance (received - allocated) is overstated.
+    if (tableExists(db, 'payment_allocations')
+        && tableColumns(db, 'payment_allocations').has('student_id')) {
+      const changes = run(db,
+        'UPDATE payment_allocations SET student_id=? WHERE student_id=? AND institute_id=?',
+        [opts.keepId, opts.mergeId, instituteId]);
+      if (changes) moved.payment_allocations = changes;
     }
     for (const table of ['attendance', 'book_issues']) {
       if (!tableExists(db, table)) continue;

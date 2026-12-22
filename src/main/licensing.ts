@@ -200,6 +200,28 @@ export function encryptPrivateKey(privateKeyPem: string, passphrase: string): En
   };
 }
 
+/** Structural check for an encrypted-key envelope WITHOUT decrypting.
+ *  Imported keystore files are untrusted input: scrypt parameters and
+ *  base64 field sizes are bounded here so a crafted file cannot force a
+ *  huge KDF computation or be stored over a good keystore. */
+export function isEncryptedPrivateKeyEnvelope(value: unknown): value is EncryptedPrivateKey {
+  if (!value || typeof value !== 'object') return false;
+  const env = value as EncryptedPrivateKey;
+  if ((env.format !== 'merqo-cm-encrypted-private-key'
+      && (env.format as string) !== 'zorvian-encrypted-private-key') || env.v !== 1) return false;
+  if (env.kdf !== 'scrypt' || env.cipher !== 'aes-256-gcm') return false;
+  // N must be a power of two in a sane range; r/p small (ours: 32768/8/1).
+  if (!Number.isInteger(env.N) || env.N < 16384 || env.N > 262144
+      || (env.N & (env.N - 1)) !== 0) return false;
+  if (!Number.isInteger(env.r) || env.r < 1 || env.r > 16) return false;
+  if (!Number.isInteger(env.p) || env.p < 1 || env.p > 8) return false;
+  const b64 = (v: unknown, min: number, max: number): boolean =>
+    typeof v === 'string' && v.length >= min && v.length <= max
+    && /^[A-Za-z0-9+/]+={0,2}$/.test(v);
+  return b64(env.salt, 16, 64) && b64(env.iv, 12, 32)
+    && b64(env.tag, 16, 32) && b64(env.data, 40, 8192);
+}
+
 export function decryptPrivateKey(
   encrypted: EncryptedPrivateKey | string,
   passphrase: string,
@@ -209,8 +231,8 @@ export function decryptPrivateKey(
   if (!env || (env.format !== 'merqo-cm-encrypted-private-key' && (env.format as string) !== 'zorvian-encrypted-private-key') || env.v !== 1) {
     throw new Error('Not a MERQO CM encrypted private key file');
   }
-  if (env.kdf !== 'scrypt' || env.cipher !== 'aes-256-gcm') {
-    throw new Error('Unsupported encrypted key parameters');
+  if (!isEncryptedPrivateKeyEnvelope(env)) {
+    throw new Error('Unsupported or out-of-bounds encrypted key parameters');
   }
   const key = scryptSync(passphrase, Buffer.from(env.salt, 'base64'), SCRYPT.keyLen, {
     N: env.N,
@@ -260,6 +282,20 @@ export function generateLicense(input: GenerateLicenseInput, privateKeyPem: stri
   if (!input.ownerName?.trim()) throw new Error('ownerName is required');
   if (!/^[0-9a-f]{64}$/i.test(input.deviceFingerprint ?? '')) {
     throw new Error('deviceFingerprint must be a 64-character hex sha256 fingerprint');
+  }
+  if (input.type !== 'lifetime' && input.type !== 'term') {
+    throw new Error('License type must be lifetime or term');
+  }
+  for (const field of ['branches', 'users'] as const) {
+    const v = input[field];
+    if (v !== undefined && (!Number.isInteger(v) || v < 1 || v > 100000)) {
+      throw new Error(`${field} must be a positive whole number`);
+    }
+  }
+  if (input.issuedAt !== undefined
+      && (Number.isNaN(Date.parse(input.issuedAt))
+        || Date.parse(input.issuedAt) > Date.now() + 86400000)) {
+    throw new Error('issuedAt must be a valid date not in the future');
   }
   if (input.type === 'term') {
     if (!input.expiresAt || Number.isNaN(Date.parse(input.expiresAt))) {
@@ -462,10 +498,28 @@ export function verifyLicense(
   if (payload.type !== 'lifetime' && payload.type !== 'term') {
     return { valid: false, reason: 'License type is not recognised', payload };
   }
+  if (typeof payload.instituteName !== 'string' || !payload.instituteName.trim()
+      || typeof payload.ownerName !== 'string' || !payload.ownerName.trim()
+      || !/^[0-9a-f]{64}$/i.test(payload.deviceFingerprint)
+      || Number.isNaN(Date.parse(payload.issuedAt ?? ''))) {
+    return { valid: false, reason: 'License payload is incomplete', payload };
+  }
+  for (const field of ['branches', 'users'] as const) {
+    const v = payload[field];
+    if (v !== undefined && (!Number.isInteger(v) || v < 1)) {
+      return { valid: false, reason: 'License payload is incomplete', payload };
+    }
+  }
+  if (payload.type === 'lifetime' && payload.expiresAt) {
+    return { valid: false, reason: 'Lifetime license must not carry an expiry date', payload };
+  }
   const now = options.now ?? new Date();
   if (payload.type === 'term') {
     if (!payload.expiresAt || Number.isNaN(Date.parse(payload.expiresAt))) {
       return { valid: false, reason: 'Term license has no valid expiry date', payload };
+    }
+    if (Date.parse(payload.expiresAt) <= Date.parse(payload.issuedAt)) {
+      return { valid: false, reason: 'Term license expiry is before its issue date', payload };
     }
     if (Date.parse(payload.expiresAt) <= now.getTime()) {
       return { valid: false, reason: `License expired on ${payload.expiresAt.slice(0, 10)}`, payload };

@@ -151,6 +151,10 @@ export function financeTx<T>(db: Db, fn: () => T): T {
 }
 
 export function assertPaisa(value: unknown, field: string, opts: { min?: number; allowZero?: boolean } = {}): number {
+  if (typeof value === 'boolean' || value === '' || value == null
+      || (typeof value === 'string' && !/^-?\d+$/.test(value.trim()))) {
+    throw new Error(`${field} must be integer paisa, got ${value}`);
+  }
   const n = Number(value);
   if (!Number.isSafeInteger(n)) throw new Error(`${field} must be integer paisa, got ${value}`);
   const min = opts.min ?? (opts.allowZero ? 0 : 1);
@@ -164,10 +168,19 @@ export function assertPeriod(period: string): string {
 }
 export function assertDate(date: string, field = 'date'): string {
   const s = String(date);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(Date.parse(s))) throw new Error(`${field} must be YYYY-MM-DD, got ${date}`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  const real = m && (() => {
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    return dt.getUTCFullYear() === Number(m[1]) && dt.getUTCMonth() === Number(m[2]) - 1
+      && dt.getUTCDate() === Number(m[3]);
+  })();
+  if (!real) throw new Error(`${field} must be a real YYYY-MM-DD date, got ${date}`);
   return s;
 }
-const today = () => new Date().toISOString().slice(0, 10);
+const today = (): string => {
+  const d = new Date(); // local date (Asia/Dhaka), not UTC
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 function requireInstitute(instituteId: string): string {
   if (!instituteId) throw new Error('institute_id is required (tenant isolation)');
   return instituteId;
@@ -226,7 +239,10 @@ function ledgerNet(db: Db, instituteId: string, head: string, asOf?: string): nu
 function resolveAccount(db: Db, instituteId: string, method: PaymentMethod, accountId?: string | null): { head: string; account?: Row } {
   if (!accountId) return { head: method };
   const account = getRow(db, 'accounts', accountId);
-  if (!account) throw new Error(`account not found: ${accountId}`);
+  if (!account || account.deleted_at) throw new Error(`account not found: ${accountId}`);
+  if (account.status && String(account.status) !== 'Active') {
+    throw new Error(`account is ${account.status}, not Active`);
+  }
   if (account.institute_id && account.institute_id !== instituteId) throw new Error('account belongs to another institute');
   if (account.kind && account.kind !== method) throw new Error(`account kind ${account.kind} does not match method ${method}`);
   return { head: moneyHead(method, accountId), account };
@@ -245,7 +261,8 @@ function syncAccountBalance(db: Db, accountId?: string | null): void {
 export function ensureAccounts(db: Db, instituteId: string, branchId?: string | null): Row[] {
   requireInstitute(instituteId);
   return financeTx(db, () => PAYMENT_METHODS.map((kind) => {
-    const existing = one(db, `SELECT * FROM accounts WHERE institute_id=? AND kind=?${notDeleted(db,'accounts')} LIMIT 1`, instituteId, kind);
+    const existing = one(db, `SELECT * FROM accounts WHERE institute_id=? AND kind=?
+      AND COALESCE(status,'Active')='Active'${notDeleted(db,'accounts')} LIMIT 1`, instituteId, kind);
     return existing ?? insert(db, 'accounts', {
       institute_id: instituteId, name: kind === 'Cash' ? 'Cash in Hand' : kind, kind,
       branch_id: branchId ?? null, opening_balance: 0, balance: 0, status: 'Active',
@@ -302,8 +319,28 @@ export function createInvoice(db: Db, input: CreateInvoiceInput): Row & { due: n
   const date = assertDate(input.date || today());
   return financeTx(db, () => {
     const student = getRow(db, 'students', input.student_id);
-    if (hasTable(db, 'students') && !student) throw new Error(`student not found: ${input.student_id}`);
+    if (hasTable(db, 'students') && (!student || student.deleted_at)) throw new Error(`student not found: ${input.student_id}`);
     if (student?.institute_id && student.institute_id !== instituteId) throw new Error('student belongs to another institute');
+    if (input.enrollment_id && hasTable(db, 'enrollments')) {
+      const enr = getRow(db, 'enrollments', input.enrollment_id);
+      if (!enr || enr.deleted_at || String(enr.institute_id) !== instituteId) {
+        throw new Error('enrollment not found in this institute');
+      }
+      if (String(enr.student_id) !== String(input.student_id)) {
+        throw new Error('enrollment belongs to another student');
+      }
+    }
+    if (input.branch_id && hasTable(db, 'branches')) {
+      const br = getRow(db, 'branches', input.branch_id);
+      if (!br || br.deleted_at || String(br.institute_id) !== instituteId) {
+        throw new Error('branch not found in this institute');
+      }
+    }
+    if (input.invoice_no && one(db, `SELECT id FROM invoices
+        WHERE institute_id=? AND invoice_no=?${notDeleted(db, 'invoices')} LIMIT 1`,
+        instituteId, input.invoice_no)) {
+      throw new Error(`invoice_no ${input.invoice_no} already exists`);
+    }
     const inv = insert(db, 'invoices', {
       institute_id: instituteId,
       invoice_no: input.invoice_no || nextDocNo(db, 'invoices', 'invoice_no', instituteId, `INV-${(input.period || date.slice(0, 7)).replace('-', '')}-`),
@@ -413,8 +450,8 @@ export function generateMonthlyInvoices(db: Db, instituteId: string, period: str
   return financeTx(db, () => {
     const enrollments = all(db, `SELECT e.*, c.monthly_fee AS course_monthly_fee, s.branch_id AS student_branch_id
       FROM enrollments e
-      LEFT JOIN courses c ON c.id=e.course_id
-      LEFT JOIN students s ON s.id=e.student_id
+      LEFT JOIN courses c ON c.id=e.course_id${columns(db,'courses').has('deleted_at') ? ' AND c.deleted_at IS NULL' : ''}
+      JOIN students s ON s.id=e.student_id${columns(db,'students').has('deleted_at') ? ' AND s.deleted_at IS NULL' : ''}
       WHERE e.institute_id=? AND COALESCE(e.status,'Active')='Active'${notDeleted(db,'enrollments','e')}
       ${opts.branch_id ? 'AND COALESCE(s.branch_id, c.branch_id)=?' : ''}
       ORDER BY e.student_id, e.id`, ...(opts.branch_id ? [instituteId, opts.branch_id] : [instituteId]));
@@ -424,19 +461,28 @@ export function generateMonthlyInvoices(db: Db, instituteId: string, period: str
     const created: Row[] = [];
     let skipped = 0; let advanceApplied = 0;
     for (const enr of enrollments) {
+      const branchOk = (s: Row) => !s.branch_id || !enr.student_branch_id
+        || String(s.branch_id) === String(enr.student_branch_id);
       const batchFees = structures.filter((s) => s.batch_id && s.batch_id === enr.batch_id);
-      const courseFees = structures.filter((s) => !s.batch_id && s.course_id && s.course_id === enr.course_id);
-      const genericFees = structures.filter((s) => !s.batch_id && !s.course_id);
+      const courseFees = structures.filter((s) => !s.batch_id && s.course_id && s.course_id === enr.course_id && branchOk(s));
+      const genericFees = structures.filter((s) => !s.batch_id && !s.course_id && branchOk(s));
       const fees = batchFees.length ? batchFees : courseFees.length ? courseFees : genericFees;
       const lines = fees.length
         ? fees.map((s) => ({ category: String(s.category || s.name || 'Monthly Tuition'), amount: Number(s.amount), due_day: s.due_day, branch_id: s.branch_id }))
         : Number(enr.course_monthly_fee) > 0
           ? [{ category: 'Monthly Tuition', amount: Number(enr.course_monthly_fee), due_day: null, branch_id: null }]
           : [];
+      const categorySeen = new Map<string, number>();
       for (const line of lines) {
-        const exists = one(db, `SELECT id FROM invoices WHERE institute_id=? AND enrollment_id=? AND period=?
-          AND category=? AND COALESCE(status,'')<>'Cancelled'${notDeleted(db,'invoices')} LIMIT 1`, instituteId, enr.id, period, line.category);
-        if (exists) { skipped++; continue; }
+        // Two fee structures may share a category (e.g. two tuition lines):
+        // skip only when this occurrence was already billed, so re-running
+        // is idempotent without under-billing the second line.
+        const occurrence = categorySeen.get(line.category) ?? 0;
+        categorySeen.set(line.category, occurrence + 1);
+        const existingCount = scalar(db, `SELECT COUNT(*) FROM invoices WHERE institute_id=? AND enrollment_id=? AND period=?
+          AND category=? AND COALESCE(status,'')<>'Cancelled'${notDeleted(db,'invoices')}`,
+          instituteId, enr.id, period, line.category);
+        if (existingCount > occurrence) { skipped++; continue; }
         const pct = Math.min(Math.max(Number(enr.discount_pct) || 0, 0), 100);
         const enrollmentDiscount = Math.round((line.amount * pct) / 100);
         // Active scholarship award (date-gated) competes with, never stacks
@@ -509,8 +555,13 @@ export function collectPayment(db: Db, input: CollectPaymentInput): CollectPayme
   const date = assertDate(input.date || today());
   return financeTx(db, () => {
     const student = getRow(db, 'students', input.student_id);
-    if (hasTable(db, 'students') && !student) throw new Error(`student not found: ${input.student_id}`);
+    if (hasTable(db, 'students') && (!student || student.deleted_at)) throw new Error(`student not found: ${input.student_id}`);
     if (student?.institute_id && student.institute_id !== instituteId) throw new Error('student belongs to another institute');
+    if (input.receipt_no && one(db, `SELECT id FROM payments
+        WHERE institute_id=? AND receipt_no=?${notDeleted(db, 'payments')} LIMIT 1`,
+        instituteId, input.receipt_no)) {
+      throw new Error(`receipt_no ${input.receipt_no} already exists`);
+    }
     const { head } = resolveAccount(db, instituteId, method, input.account_id);
     let dues = openInvoices(db, instituteId, input.student_id);
     if (input.invoice_id) {
@@ -702,10 +753,22 @@ export function cancelInvoice(db: Db, invoiceId: string, opts: { date?: string; 
       { account_head: HEADS.fineIncome, debit: Number(inv.fine || 0) },
       { account_head: HEADS.receivable, credit: Number(inv.amount || 0) + Number(inv.fine || 0) },
     ]);
-    if (Number(inv.discount || 0) > 0) postLedger(db, instituteId, date, 'invoice_cancel_discount', invoiceId, [
-      { account_head: HEADS.receivable, debit: Number(inv.discount) },
-      { account_head: HEADS.discount, credit: Number(inv.discount) },
-    ]);
+    if (Number(inv.discount || 0) > 0) {
+      // Reverse each head as it was posted: a waiver must not reappear as a
+      // (negative) Discount Allowed in the P&L after cancellation.
+      const posted = all(db, `SELECT account_head, SUM(debit-credit) AS net
+        FROM ledger_entries WHERE institute_id=? AND ref_id=?
+        AND account_head IN (?,?) GROUP BY account_head`,
+        instituteId, invoiceId, HEADS.discount, HEADS.waiver)
+        .filter((r) => Number(r.net) > 0);
+      const lines: LedgerLine[] = posted.length
+          && posted.reduce((n, r) => n + Number(r.net), 0) === Number(inv.discount)
+        ? [{ account_head: HEADS.receivable, debit: Number(inv.discount) },
+           ...posted.map((r) => ({ account_head: String(r.account_head), credit: Number(r.net) }))]
+        : [{ account_head: HEADS.receivable, debit: Number(inv.discount) },
+           { account_head: HEADS.discount, credit: Number(inv.discount) }];
+      postLedger(db, instituteId, date, 'invoice_cancel_discount', invoiceId, lines);
+    }
     update(db, 'invoices', invoiceId, { status: 'Cancelled', paid: 0, notes: opts.reason ?? inv.notes ?? null });
     return getRow(db, 'invoices', invoiceId)!;
   });
@@ -767,7 +830,8 @@ export function accountBalances(db: Db, instituteId: string, opts: { asOf?: stri
     ? all(db, `SELECT * FROM accounts WHERE institute_id=?${notDeleted(db,'accounts')} ORDER BY kind, name`, instituteId) : [];
   return PAYMENT_METHODS.map((method) => {
     const mine = accounts.filter((a) => String(a.kind) === method).map((a) => {
-      const opening = Number(a.opening_balance || 0);
+      const opening = opts.asOf && a.created_at && String(a.created_at).slice(0, 10) > opts.asOf
+        ? 0 : Number(a.opening_balance || 0);
       const movement = ledgerNet(db, instituteId, moneyHead(method, String(a.id)), opts.asOf);
       return {
         id: String(a.id), name: String(a.name || method), kind: method, opening, movement,
@@ -869,7 +933,7 @@ export function reverseExpense(db: Db, expenseId: string, opts: { date?: string;
     const instituteId = String(orig.institute_id);
     const method = assertMethod(String(orig.method || 'Cash'));
     const { head } = resolveAccount(db, instituteId, method, orig.account_id);
-    const amount = Number(orig.amount);
+    const amount = Number(orig.amount) - already; // never over-reverse
     const row = insert(db, 'expenses', {
       institute_id: instituteId, title: `Reversal: ${orig.title}`, kind: orig.kind,
       category: orig.category, amount: -amount, method, account_id: orig.account_id ?? null,
@@ -921,8 +985,10 @@ function teacherUnits(db: Db, instituteId: string, teacher: Row, period: string,
     commissionBase = scalar(db, `SELECT COALESCE(SUM(a.amount),0) FROM payment_allocations a
       JOIN invoices i ON i.id=a.invoice_id
       JOIN enrollments e ON e.id=i.enrollment_id
-      JOIN batches b ON b.course_id=e.course_id AND b.teacher_id=?
-      WHERE a.institute_id=? AND substr(a.date,1,7)=?`, teacher.id, instituteId, period);
+      WHERE a.institute_id=? AND substr(a.date,1,7)=?
+      AND EXISTS (SELECT 1 FROM batches b WHERE b.course_id=e.course_id
+        AND b.teacher_id=? AND b.institute_id=?)`,
+      instituteId, period, teacher.id, instituteId);
   }
   if (override != null) return { units: Number(override), commissionBase };
   if (model === 'Per Class' || model === 'Per Hour') {
@@ -952,13 +1018,15 @@ function teacherUnits(db: Db, instituteId: string, teacher: Row, period: string,
   if (model === 'Per Student') {
     const students = scalar(db, `SELECT COUNT(DISTINCT e.student_id) FROM enrollments e
       JOIN batches b ON b.id=e.batch_id
-      WHERE e.institute_id=? AND b.teacher_id=? AND COALESCE(e.status,'Active')='Active'`, instituteId, teacher.id);
+      WHERE e.institute_id=? AND b.teacher_id=? AND COALESCE(e.status,'Active')='Active'
+      ${notDeleted(db,'enrollments','e')}${notDeleted(db,'batches','b')}`, instituteId, teacher.id);
     return { units: students, commissionBase };
   }
   if (model === 'Course Based') {
     const courses = scalar(db, `SELECT COUNT(DISTINCT course_id) FROM batches
-      WHERE institute_id=? AND teacher_id=? AND course_id IS NOT NULL`, instituteId, teacher.id);
-    return { units: Math.max(courses, 1), commissionBase };
+      WHERE institute_id=? AND teacher_id=? AND course_id IS NOT NULL${notDeleted(db,'batches')}`,
+      instituteId, teacher.id);
+    return { units: courses, commissionBase }; // no course taught = no course pay
   }
   return { units: 1, commissionBase };
 }
@@ -1070,7 +1138,17 @@ export function paySalaryAdvance(db: Db, instituteId: string, input: {
   const amount = assertPaisa(input.amount, 'amount');
   const method = assertMethod(input.method || 'Cash');
   const date = assertDate(input.date || today());
+  if (!['Teacher', 'Staff'].includes(input.person_type)) {
+    throw new Error('person_type must be Teacher or Staff');
+  }
   return financeTx(db, () => {
+    const personTable = input.person_type === 'Teacher' ? 'teachers' : 'staff';
+    if (hasTable(db, personTable)) {
+      const person = getRow(db, personTable, input.person_id);
+      if (!person || person.deleted_at || String(person.institute_id) !== instituteId) {
+        throw new Error(`${input.person_type.toLowerCase()} not found in this institute`);
+      }
+    }
     const { head } = resolveAccount(db, instituteId, method, input.account_id);
     const id = randomUUID();
     postLedger(db, instituteId, date, 'salary_advance', id, [
@@ -1123,9 +1201,11 @@ export function profitAndLoss(db: Db, instituteId: string, from: string, to: str
   // Cash view alongside accrual: what actually came in during the window.
   const collected = scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount
       WHEN status IN ('Refunded','Reversed') THEN -amount ELSE 0 END),0)
-    FROM payments WHERE institute_id=? AND date BETWEEN ? AND ?`, instituteId, from, to);
+    FROM payments WHERE institute_id=? AND date BETWEEN ? AND ?${notDeleted(db,'payments')}`,
+    instituteId, from, to);
   const billedNet = scalar(db, `SELECT COALESCE(SUM(amount-discount+fine),0) FROM invoices
-    WHERE institute_id=? AND COALESCE(status,'')<>'Cancelled' AND substr(COALESCE(period,''),1,7) BETWEEN substr(?,1,7) AND substr(?,1,7)`,
+    WHERE institute_id=? AND COALESCE(status,'')<>'Cancelled'${notDeleted(db,'invoices')}
+    AND substr(COALESCE(period,''),1,7) BETWEEN substr(?,1,7) AND substr(?,1,7)`,
     instituteId, from, to);
   return {
     from, to, income, expenses, total_income: totalIncome, total_expenses: totalExpenses,
@@ -1196,13 +1276,13 @@ export function cashflow(db: Db, instituteId: string, from: string, to: string) 
   const opening = totalCashAndBank(db, instituteId, dayBefore);
   const closing = totalCashAndBank(db, instituteId, to);
   const collections = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM payments
-    WHERE institute_id=? AND status='Completed' AND date BETWEEN ? AND ?`, instituteId, from, to);
+    WHERE institute_id=? AND status='Completed' AND date BETWEEN ? AND ?${notDeleted(db,'payments')}`, instituteId, from, to);
   const refunds = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM payments
-    WHERE institute_id=? AND status IN ('Refunded','Reversed') AND date BETWEEN ? AND ?`, instituteId, from, to);
+    WHERE institute_id=? AND status IN ('Refunded','Reversed') AND date BETWEEN ? AND ?${notDeleted(db,'payments')}`, instituteId, from, to);
   const otherIncome = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-    WHERE institute_id=? AND kind='Other Income' AND date BETWEEN ? AND ?`, instituteId, from, to);
+    WHERE institute_id=? AND kind='Other Income' AND date BETWEEN ? AND ?${notDeleted(db,'expenses')}`, instituteId, from, to);
   const expensesPaid = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-    WHERE institute_id=? AND kind='Expense' AND date BETWEEN ? AND ?`, instituteId, from, to);
+    WHERE institute_id=? AND kind='Expense' AND date BETWEEN ? AND ?${notDeleted(db,'expenses')}`, instituteId, from, to);
   const moneyHeads = PAYMENT_METHODS.flatMap((m) => [m]);
   const ledgerOut = (refType: string) => scalar(db, `SELECT COALESCE(SUM(credit-debit),0) FROM ledger_entries
     WHERE institute_id=? AND ref_type=? AND date BETWEEN ? AND ?
@@ -1222,7 +1302,7 @@ export function cashflow(db: Db, instituteId: string, from: string, to: string) 
     other_movements: netMovement - (inflows - outflows),
     by_method: PAYMENT_METHODS.map((method) => ({
       method,
-      collected: scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount ELSE -amount END),0)
+      collected: scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount WHEN status IN ('Refunded','Reversed') THEN -amount ELSE 0 END),0)
         FROM payments WHERE institute_id=? AND method=? AND date BETWEEN ? AND ?`, instituteId, method, from, to),
       balance: accountBalances(db, instituteId, { asOf: to }).find((a) => a.method === method)?.balance ?? 0,
     })),
@@ -1248,12 +1328,12 @@ export function collectionEfficiency(db: Db, instituteId: string, period: string
   const inv = one(db, `SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS gross,
       COALESCE(SUM(discount),0) AS discount, COALESCE(SUM(fine),0) AS fine,
       COALESCE(SUM(amount-discount+fine),0) AS billed_net
-    FROM invoices WHERE institute_id=? AND period=? AND COALESCE(status,'')<>'Cancelled'`, instituteId, period)!;
+    FROM invoices WHERE institute_id=? AND period=? AND COALESCE(status,'')<>'Cancelled'${notDeleted(db,'invoices')}`, instituteId, period)!;
   const collectedAgainst = scalar(db, `SELECT COALESCE(SUM(a.amount),0) FROM payment_allocations a
     JOIN invoices i ON i.id=a.invoice_id
     WHERE a.institute_id=? AND i.period=? AND COALESCE(i.status,'')<>'Cancelled'`, instituteId, period);
-  const cashInPeriod = scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount ELSE -amount END),0)
-    FROM payments WHERE institute_id=? AND substr(date,1,7)=?`, instituteId, period);
+  const cashInPeriod = scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount WHEN status IN ('Refunded','Reversed') THEN -amount ELSE 0 END),0)
+    FROM payments WHERE institute_id=? AND substr(date,1,7)=?${notDeleted(db,'payments')}`, instituteId, period);
   const billedNet = Number(inv.billed_net);
   return {
     period, invoice_count: Number(inv.n), billed_gross: Number(inv.gross),
@@ -1326,9 +1406,9 @@ export function financeSummary(db: Db, instituteId: string, opts: { period?: str
     receivable_aging: due.aging,
     advance_held: studentAdvance(db, instituteId),
     expenses_in_period: scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-      WHERE institute_id=? AND kind='Expense' AND substr(date,1,7)=?`, instituteId, period),
+      WHERE institute_id=? AND kind='Expense' AND substr(date,1,7)=?${notDeleted(db,'expenses')}`, instituteId, period),
     other_income_in_period: scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-      WHERE institute_id=? AND kind='Other Income' AND substr(date,1,7)=?`, instituteId, period),
+      WHERE institute_id=? AND kind='Other Income' AND substr(date,1,7)=?${notDeleted(db,'expenses')}`, instituteId, period),
     payroll_payable: payableReport(db, instituteId).payroll_payable,
     account_balances: balances,
     total_cash_and_bank: balances.reduce((s, a) => s + a.balance, 0),
@@ -1344,13 +1424,13 @@ export function dailyClosing(db: Db, instituteId: string, date: string, opts: {
     const existing = one(db, 'SELECT * FROM daily_closings WHERE institute_id=? AND date=?', instituteId, date);
     if (existing && !opts.force) throw new Error(`daily closing already exists for ${date}; pass force to redo`);
     const collections = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM payments
-      WHERE institute_id=? AND status='Completed' AND date=?`, instituteId, date);
+      WHERE institute_id=? AND status='Completed' AND date=?${notDeleted(db,'payments')}`, instituteId, date);
     const refunds = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM payments
-      WHERE institute_id=? AND status IN ('Refunded','Reversed') AND date=?`, instituteId, date);
+      WHERE institute_id=? AND status IN ('Refunded','Reversed') AND date=?${notDeleted(db,'payments')}`, instituteId, date);
     const expenses = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-      WHERE institute_id=? AND kind='Expense' AND date=?`, instituteId, date);
+      WHERE institute_id=? AND kind='Expense' AND date=?${notDeleted(db,'expenses')}`, instituteId, date);
     const otherIncome = scalar(db, `SELECT COALESCE(SUM(amount),0) FROM expenses
-      WHERE institute_id=? AND kind='Other Income' AND date=?`, instituteId, date);
+      WHERE institute_id=? AND kind='Other Income' AND date=?${notDeleted(db,'expenses')}`, instituteId, date);
     const payrollPaid = scalar(db, `SELECT COALESCE(SUM(credit-debit),0) FROM ledger_entries
       WHERE institute_id=? AND ref_type IN ('payroll_payment','salary_advance') AND date=?
       AND (account_head IN (${PAYMENT_METHODS.map(() => '?').join(',')}) OR account_head LIKE '%:%')`,
@@ -1371,7 +1451,7 @@ export function dailyClosing(db: Db, instituteId: string, date: string, opts: {
       ...data, other_income: otherIncome,
       by_method: PAYMENT_METHODS.map((method) => ({
         method,
-        collected: scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount ELSE -amount END),0)
+        collected: scalar(db, `SELECT COALESCE(SUM(CASE WHEN status='Completed' THEN amount WHEN status IN ('Refunded','Reversed') THEN -amount ELSE 0 END),0)
           FROM payments WHERE institute_id=? AND method=? AND date=?`, instituteId, method, date),
         balance: accountBalances(db, instituteId, { asOf: date }).find((a) => a.method === method)?.balance ?? 0,
       })),
@@ -1493,6 +1573,13 @@ export function logFeeFollowup(db: Db, instituteId: string, input: {
   if (hasTable(db, 'students') && (!student || String(student.institute_id) !== instituteId)) {
     throw new Error(`student not found: ${input.student_id}`);
   }
+  if (input.invoice_id && hasTable(db, 'invoices')) {
+    const inv = getRow(db, 'invoices', input.invoice_id);
+    if (!inv || inv.deleted_at || String(inv.institute_id) !== instituteId
+        || String(inv.student_id) !== String(input.student_id)) {
+      throw new Error('invoice does not belong to this student');
+    }
+  }
   const channels = ['Call', 'Visit', 'Message Copied', 'Guardian Meeting', 'Other'];
   const outcomes = ['Promised', 'Paid', 'No Answer', 'Refused', 'Wrong Number', 'Will Visit', 'Other'];
   const channel = input.channel ?? 'Call';
@@ -1513,6 +1600,9 @@ export function splitInstallments(total: number, count: number): number[] {
   assertPaisa(total, 'total_amount');
   if (!Number.isInteger(count) || count < 1 || count > 60) {
     throw new Error('installment count must be between 1 and 60');
+  }
+  if (total < count) {
+    throw new Error('total_amount must be at least 1 paisa per installment');
   }
   const base = Math.floor(total / count);
   const parts = Array.from({ length: count }, () => base);
@@ -1635,13 +1725,25 @@ export function awardScholarship(db: Db, instituteId: string, input: {
     throw new Error('scholarship tables are not available');
   }
   const scheme = getRow(db, 'scholarships', input.scholarship_id);
-  if (!scheme || String(scheme.institute_id) !== instituteId) {
+  if (!scheme || scheme.deleted_at || String(scheme.institute_id) !== instituteId) {
     throw new Error(`scholarship scheme not found: ${input.scholarship_id}`);
   }
   if (String(scheme.status ?? 'Active') !== 'Active') throw new Error('scholarship scheme is not active');
   const student = getRow(db, 'students', input.student_id);
-  if (hasTable(db, 'students') && (!student || String(student.institute_id) !== instituteId)) {
+  if (hasTable(db, 'students') && (!student || student.deleted_at || String(student.institute_id) !== instituteId)) {
     throw new Error(`student not found: ${input.student_id}`);
+  }
+  if (input.enrollment_id && hasTable(db, 'enrollments')) {
+    const enr = getRow(db, 'enrollments', input.enrollment_id);
+    if (!enr || enr.deleted_at || String(enr.institute_id) !== instituteId
+        || String(enr.student_id) !== String(input.student_id)) {
+      throw new Error('enrollment does not belong to this student');
+    }
+  }
+  const startDate = input.start_date ? assertDate(input.start_date, 'start_date') : null;
+  const endDate = input.end_date ? assertDate(input.end_date, 'end_date') : null;
+  if (startDate && endDate && startDate > endDate) {
+    throw new Error('start_date cannot be after end_date');
   }
   const active = all(db, `SELECT * FROM scholarship_awards
     WHERE institute_id=? AND scholarship_id=? AND COALESCE(status,'Active')='Active'

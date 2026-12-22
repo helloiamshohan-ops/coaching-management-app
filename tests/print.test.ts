@@ -233,7 +233,7 @@ describe('question paper / answer key protection', () => {
     const html = renderPrintDocument('question-paper', sample['question-paper']!, opts);
     expect(html).toContain('Newton'); // as an option
     expect(html).not.toContain('Answer:');
-    expect(html).toContain('A. Newton');
+    expect(html).toContain('<span class="ol">A.</span> Newton');
   });
 
   it('answer key fails closed without authorization', () => {
@@ -258,7 +258,7 @@ describe('question paper / answer key protection', () => {
   it('BN option letters are Bengali', () => {
     const html = renderPrintDocument('question-paper', sample['question-paper']!,
       { ...opts, lang: 'bn' });
-    expect(html).toContain('ক. Newton');
+    expect(html).toContain('<span class="ol">ক.</span> Newton');
     expect(html).toContain('প্রশ্নপত্র');
   });
 });
@@ -324,6 +324,23 @@ describe('competitor-gap print kinds (v0.2.0)', () => {
     // BN mode keeps the identifier Latin under the bars.
     expect(renderPrintDocument('admit-card', sample['admit-card']!,
       { ...opts, lang: 'bn' })).toContain('ADM-2026-001');
+  });
+
+  it('classic premium system: navy/gold, Playfair, zebra, MERQO CM footer ref', () => {
+    const html = renderPrintDocument('payment-receipt',
+      sample['payment-receipt']!, opts);
+    expect(html).toContain('#101736'); // deep navy
+    expect(html).toContain('#C9A227'); // gold accent
+    expect(html).toContain('Playfair Display');
+    expect(html).toContain('tbody tr:nth-child(even)'); // zebra rows
+    expect(html).toContain('<b>MERQO CM</b>');
+    expect(html).toContain('class="fref">RCPT-002'); // doc reference
+    const cert = renderPrintDocument('certificate', sample.certificate!, opts);
+    expect(cert).toContain('class="corner tl"'); // ornate frame
+    expect(cert).toContain('class="seal"');
+    expect(cert).not.toContain('class="doctitle"'); // no duplicate title
+    const ms = renderPrintDocument('marksheet', sample.marksheet!, opts);
+    expect(ms).toContain('class="summary"'); // brand summary band
   });
 
   it('signature blocks keep 20mm clear space, max width 70mm', () => {

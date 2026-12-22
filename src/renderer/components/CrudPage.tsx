@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Pencil, Trash2, Eye, Download, Upload, RefreshCw, ArrowUp, ArrowDown, X, Rows3, Rows2 } from 'lucide-react';
 import { call, callAny, downloadText, listEntity, toCsv, type Row } from '../api';
-import { useLang, toPaisa, toTaka } from '../i18n';
+import { useLang, toPaisa, toTaka, parseNumInput, toLatinDigits } from '../i18n';
 import type { Entity, Field } from '../../shared/entities';
 import { Empty, ErrorBox, FieldInput, Modal, Pagination, Spinner, entityLabel, useApp, useRefLabels, clearRefCache } from './ui';
 import '../pages/pages.css';
 
 const HIDDEN_COLS = new Set(['logo', 'question_ids', 'answers', 'rules', 'options', 'explanation', 'description', 'instructions', 'body']);
 
-export function formatCell(field: Field, v: any, ctx: ReturnType<typeof useLang>, refMaps: Record<string, Record<string, string>>) {
+export function formatCell(field: Field, v: any, ctx: ReturnType<typeof useLang>, refMaps: Record<string, Record<string, string>>, full = false) {
   if (v === null || v === undefined || v === '') return '—';
   switch (field.type) {
     case 'money': return ctx.money(v);
@@ -20,7 +20,7 @@ export function formatCell(field: Field, v: any, ctx: ReturnType<typeof useLang>
     case 'ref': return field.ref ? (refMaps[field.ref]?.[String(v)] ?? `#${v}`) : String(v);
     default: {
       const s = String(v);
-      return s.length > 60 ? s.slice(0, 60) + '…' : s;
+      return !full && s.length > 60 ? s.slice(0, 60) + '…' : s;
     }
   }
 }
@@ -39,7 +39,7 @@ function fromForm(entity: Entity, form: Row): Row {
     let v = form[f.key];
     if (v === '' || v === undefined) { out[f.key] = null; continue; }
     if (f.type === 'money') v = toPaisa(v);
-    else if (f.type === 'number') v = Number(v);
+    else if (f.type === 'number') v = parseNumInput(v);
     else if (f.type === 'bool') v = v ? 1 : 0;
     else if (f.type === 'ref') v = isNaN(Number(v)) ? v : Number(v);
     out[f.key] = v;
@@ -75,19 +75,29 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [scrolledX, setScrolledX] = useState(false);
   const searchTimer = useRef<any>(null);
 
-  const columns = useMemo(
-    () => entity.fields.filter(f => f.type !== 'textarea' && !HIDDEN_COLS.has(f.key)).slice(0, 7),
-    [entity]);
+  const columns = useMemo(() => {
+    const visible = entity.fields.filter(f => f.type !== 'textarea' && !HIDDEN_COLS.has(f.key));
+    const head = visible.slice(0, 7);
+    // Status is the most-scanned column; never let it fall past the cut.
+    const status = visible.find(f => f.key === 'status');
+    if (status && !head.includes(status)) return [...visible.slice(0, 6), status];
+    return head;
+  }, [entity]);
   const filterFields = useMemo(
     () => entity.fields.filter(f => f.type === 'select').slice(0, 3), [entity]);
   const refEntities = useMemo(
-    () => [...new Set(columns.filter(c => c.type === 'ref' && c.ref).map(c => c.ref!))], [columns]);
+    () => [...new Set(entity.fields.filter(c => c.type === 'ref' && c.ref).map(c => c.ref!))],
+    [entity]);
   const refMaps = useRefLabels(refEntities);
 
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true); setError('');
     try {
       const cleanFilters = Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== '' && v != null));
@@ -95,16 +105,21 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
         page, pageSize, search: search || undefined,
         sortBy: sort.key, sortDir: sort.dir, filters: cleanFilters, ...cleanFilters,
       });
+      if (seq !== loadSeq.current) return; // a newer load superseded this one
       let r = res.rows;
       // If the service ignored paging, page locally so the UI stays correct.
       if (r.length > pageSize) r = r.slice((page - 1) * pageSize, page * pageSize);
+      // Deleting/filtering past the last page: step back instead of
+      // showing an empty page while records exist.
+      const pages = Math.max(1, Math.ceil(res.total / pageSize));
+      if (r.length === 0 && res.total > 0 && page > pages) { setPage(pages); return; }
       setRows(r); setTotal(res.total);
-    } catch (e: any) { setError(e.message || t('error')); }
-    setLoading(false);
+    } catch (e: any) { if (seq === loadSeq.current) setError(e.message || t('error')); }
+    if (seq === loadSeq.current) setLoading(false);
   }, [entity.key, page, pageSize, search, filters, sort]); // eslint-disable-line
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setPage(1); setSearch(initialSearch); setSearchText(initialSearch); setFilters({}); }, [entity.key]); // eslint-disable-line
+  useEffect(() => { setPage(1); setSearch(initialSearch); setSearchText(initialSearch); setFilters({}); }, [entity.key, initialSearch]);
 
   const onSearch = (v: string) => {
     setSearchText(v);
@@ -120,9 +135,22 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
 
   const save = async () => {
     for (const f of entity.fields) {
-      if (f.required && (form[f.key] === '' || form[f.key] == null)) {
-        setFormErr(`${lang === 'bn' ? f.bn : f.en}: ${t('required')}`);
-        return;
+      const raw = form[f.key];
+      const blank = raw === '' || raw == null
+        || (typeof raw === 'string' && raw.trim() === '');
+      const label = lang === 'bn' ? f.bn : f.en;
+      if (f.required && blank) { setFormErr(`${label}: ${t('required')}`); return; }
+      if (blank) continue;
+      if (f.type === 'money' || f.type === 'number') {
+        const n = parseNumInput(raw);
+        if (!Number.isFinite(n)) { setFormErr(`${label}: ${t('error')}`); return; }
+        if (f.type === 'money' && n < 0) { setFormErr(`${label}: ${t('negativeValue')}`); return; }
+      }
+      if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toLatinDigits(raw).trim())) {
+        setFormErr(`${label}: ${t('error')}`); return;
+      }
+      if (f.type === 'phone' && !/^[+\d][\d\s-]{5,18}$/.test(toLatinDigits(raw).trim())) {
+        setFormErr(`${label}: ${t('error')}`); return;
       }
     }
     setSaving(true); setFormErr('');
@@ -139,7 +167,8 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   };
 
   const doDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || deleteBusy) return;
+    setDeleteBusy(true);
     try {
       await callAny([`${entity.key}.remove`, `${entity.key}.delete`], { id: deleting.id });
       clearRefCache();
@@ -147,6 +176,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
       app.toast(t('deleted'));
       load();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); setDeleting(null); }
+    setDeleteBusy(false);
   };
 
   const exportCsv = async () => {
@@ -158,8 +188,12 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
     } catch {
       // Fallback: export through the list API (all matching rows, capped).
       try {
-        const { rows: all } = await listEntity(entity.key, { page: 1, pageSize: 5000, search: search || undefined, filters });
+        const { rows: all, total: allTotal } = await listEntity(entity.key, { page: 1, pageSize: 5000, search: search || undefined, filters });
         downloadText(`${entity.key}.csv`, toCsv(all, ['id', ...entity.fields.map(f => f.key)]));
+        if (allTotal > all.length) {
+          app.toast(`${t('exported')}: ${ctx.n(all.length)} / ${ctx.n(allTotal)}`, 'err');
+          return;
+        }
       } catch (e: any) { app.toast(e.message || t('error'), 'err'); return; }
     }
     app.toast(t('exported'));
@@ -178,7 +212,10 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   const toggleSort = (key: string) =>
     setSort(s => s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' });
 
-  const canWrite = !app.readOnly && (app.can(entity.module, 'create') || app.can(entity.module, 'manage'));
+  const canCreate = !app.readOnly && app.can(entity.module, 'create');
+  const canEdit = !app.readOnly && app.can(entity.module, 'edit');
+  const canDelete = !app.readOnly && app.can(entity.module, 'delete');
+  const canWrite = canCreate;
 
   return (
     <div className="page pg">
@@ -202,7 +239,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
       <div className="toolbar card">
         <div className="search-box">
           <Search size={16} />
-          <input className="input" placeholder={`${t('search')}…`} value={searchText}
+          <input className="input" placeholder={`${t('search')}…`} aria-label={t('search')} value={searchText}
             onChange={e => onSearch(e.target.value)} />
         </div>
         {filterFields.map(f => (
@@ -222,7 +259,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
         <div className="pg-density" role="group" aria-label={lang === 'bn' ? 'ঘনত্ব' : 'Density'}>
           <button type="button" className={density === 'comfortable' ? 'sel' : ''}
             aria-pressed={density === 'comfortable'} onClick={() => setDensity('comfortable')}>
-            <Rows2 size={14} />{lang === 'bn' ? 'স্বস্তি' : 'Comfort'}</button>
+            <Rows2 size={14} />{lang === 'bn' ? 'স্বস্তি' : 'Comfortable'}</button>
           <button type="button" className={density === 'compact' ? 'sel' : ''}
             aria-pressed={density === 'compact'} onClick={() => setDensity('compact')}>
             <Rows3 size={14} />{lang === 'bn' ? 'ঘন' : 'Compact'}</button>
@@ -232,7 +269,8 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
       <div className="card table-card" data-pg-density={density}>
         {loading ? <Spinner /> : error ? <ErrorBox msg={error} onRetry={load} />
           : rows.length === 0 ? <Empty /> : (
-            <div className="table-scroll">
+            <div className={`table-scroll${scrolledX ? ' is-scrolled-x' : ''}`}
+              onScroll={e => setScrolledX(e.currentTarget.scrollLeft > 2)}>
               <table className="table pg-crud-table">
                 <colgroup>
                   {columns.map((c, i) => <col key={c.key} className={i === 0 ? 'pg-col-first' : undefined} />)}
@@ -244,7 +282,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
                       <th key={c.key} className={c.type === 'money' || c.type === 'number' ? 'pg-num' : undefined}
                         title={lang === 'bn' ? c.bn : c.en}>
                         <button className="th-sort" onClick={() => toggleSort(c.key)}>
-                          {lang === 'bn' ? c.bn : c.en}
+                          <span className="th-sort-lbl">{lang === 'bn' ? c.bn : c.en}</span>
                           {sort.key === c.key && (sort.dir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
                         </button>
                       </th>
@@ -266,8 +304,8 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
                       ))}
                       <td className="actions-col">
                         <button className="icon-btn" title={t('view')} onClick={() => setViewing(r)}><Eye size={16} /></button>
-                        {canWrite && <button className="icon-btn" title={t('edit')} onClick={() => openForm(r)}><Pencil size={15} /></button>}
-                        {canWrite && <button className="icon-btn danger" title={t('delete')} onClick={() => setDeleting(r)}><Trash2 size={15} /></button>}
+                        {canEdit && <button className="icon-btn" title={t('edit')} onClick={() => openForm(r)}><Pencil size={15} /></button>}
+                        {canDelete && <button className="icon-btn danger" title={t('delete')} onClick={() => setDeleting(r)}><Trash2 size={15} /></button>}
                       </td>
                     </tr>
                   ))}
@@ -305,13 +343,13 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
                 <dt>{lang === 'bn' ? f.bn : f.en}</dt>
                 <dd>{f.key === 'logo' && viewing[f.key]
                   ? <img src={viewing[f.key]} alt="" className="detail-logo" />
-                  : formatCell(f, viewing[f.key], ctx, refMaps)}</dd>
+                  : formatCell(f, viewing[f.key], ctx, refMaps, true)}</dd>
               </div>
             ))}
           </dl>
           <div className="modal-actions">
             <button className="btn ghost" onClick={() => setViewing(null)}>{t('close')}</button>
-            {canWrite && <button className="btn primary" onClick={() => { const r = viewing; setViewing(null); openForm(r); }}>
+            {canEdit && <button className="btn primary" onClick={() => { const r = viewing; setViewing(null); openForm(r); }}>
               <Pencil size={15} />{t('edit')}</button>}
           </div>
         </Modal>
@@ -322,7 +360,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
           <p>{t('confirmDelete')}</p>
           <div className="modal-actions">
             <button className="btn ghost" onClick={() => setDeleting(null)}>{t('cancel')}</button>
-            <button className="btn danger" onClick={doDelete}>{t('delete')}</button>
+            <button className="btn danger" disabled={deleteBusy} onClick={doDelete}>{deleteBusy ? t('loading') : t('delete')}</button>
           </div>
         </Modal>
       )}

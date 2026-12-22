@@ -23,7 +23,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1440, height: 920, minWidth: 860, minHeight: 620,
     title: IS_DEMO ? 'MERQO CM Demo' : APP_NAME,
-    autoHideMenuBar: true, backgroundColor: '#F7FAF8',
+    autoHideMenuBar: true, backgroundColor: '#f7f9fd',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: true,

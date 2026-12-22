@@ -27,14 +27,25 @@ new device token; contact MERQO Online.
 
 ## Issuing (owner)
 
-1. Run `MERQO-License-Generator-<version>.exe` on your own PC only. Never
+1. Run `MERQO-CM-License-Generator-<version>.exe` on your own PC only. Never
    distribute it to customers — anyone with the generator and the
    passphrase can mint licenses.
 2. First run creates the encrypted key store. **Back up the encrypted
    store and the passphrase offline, in two places.** If both are lost, no
    new licenses can be issued for builds carrying that public key.
-3. Paste the customer's device token, set institute name, plan and expiry,
-   and generate the key. Send the key text/file to the customer.
+3. Paste the customer's device token, set institute name, owner name, plan
+   and expiry, and generate the key. Send the key text/file to the
+   customer. A token whose fingerprint is only the weak hostname fallback
+   (no hardware identifiers readable) is refused — it is not unique to one
+   PC; ask the customer for a fresh token after running the app once with
+   hardware identifiers readable.
+
+Issued-license history (with copyable keys) is visible only while the
+signing key is unlocked; locking hides it. Importing a keystore over an
+existing signing key requires explicit confirmation in the Generator and
+is refused by the backend without it — export a backup of the current
+keystore first. Malformed keystore files (including out-of-bounds scrypt
+parameters) are rejected before anything is overwritten.
 
 ## Release builds and the public key
 
@@ -54,5 +65,9 @@ owner's production public key at build time:
 
 ## Demo build
 
-The Demo EXE runs with sample data and needs no license. It does not read
-or write a real institute database.
+The Demo EXE (`MERQO-CM-Demo-<version>.exe`) runs with sample data
+(Uttaran Academic Coaching, dated today) and needs no license or login.
+It is view-only, enforced in the service layer: every mutating method is
+refused, admin/backup/audit reads and answer-key printing are blocked,
+and it uses its own demo database — it never reads or writes a real
+institute database.

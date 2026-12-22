@@ -20,6 +20,8 @@ const en = {
   bridgeError: 'License service unavailable. Please run the MERQO CM License Generator as the installed Windows app.',
   loading: 'Working…', required: 'Required fields are missing', passMismatch: 'Passphrases do not match',
   language: 'বাংলা', refresh: 'Refresh',
+  importReplace: 'A signing key already exists. Importing REPLACES it — licenses issued with the old key will no longer validate here. Export a backup first if unsure. Replace the signing key?',
+  historyLocked: 'Unlock the signing key to view issued-license history.',
 };
 const bn: typeof en = {
   title: 'MERQO CM লাইসেন্স জেনারেটর', sub: 'MERQO কোচিং ম্যানেজমেন্ট স্যুট — ইনস্টিটিউটের লাইসেন্স তৈরি ও যাচাই',
@@ -40,6 +42,8 @@ const bn: typeof en = {
   bridgeError: 'লাইসেন্স সার্ভিস পাওয়া যাচ্ছে না। অনুগ্রহ করে ইনস্টল করা Windows অ্যাপ হিসেবে MERQO CM লাইসেন্স জেনারেটর চালান।',
   loading: 'কাজ চলছে…', required: 'আবশ্যক ঘর পূরণ করা হয়নি', passMismatch: 'পাসফ্রেজ দুটি মিলছে না',
   language: 'English', refresh: 'রিফ্রেশ',
+  importReplace: 'একটি সাইনিং কী ইতিমধ্যে আছে। আমদানি করলে তা বদলে যাবে — পুরোনো কী দিয়ে দেওয়া লাইসেন্স এখানে আর যাচাই হবে না। নিশ্চিত না হলে আগে ব্যাকআপ রপ্তানি করুন। সাইনিং কী বদলাবেন?',
+  historyLocked: 'ইস্যু করা লাইসেন্সের ইতিহাস দেখতে সাইনিং কী আনলক করুন।',
 };
 export type TKey = keyof typeof en;
 export const DICTS = { en, bn };

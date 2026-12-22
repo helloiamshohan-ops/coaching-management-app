@@ -638,6 +638,203 @@ owner exclusion, not a deferral. Physical barcode-scanner and A4 print
 output still need verification on the owner's hardware/printers.
 
 
+## 9. Deep-research wave 2 (2026-12-22)
+
+Fresh web research on 2026-12-22, deliberately looking **past** the 27
+gaps in §5 (all implemented, §8) for workflows those did not cover.
+Same honesty rules: vendor/comparison pages as advertised, no trials
+run, several sources are themselves vendors. New names found this wave:
+**Biddaan** (BD coaching EMS+LMS), **Klaybyte School**, **Iskuly**,
+**Z8School**, **TrustEdu ERP** (BD school), **EzSchools**, **iVake**,
+**DigiPix**, **Scratchboard Training**, **ClassCampus**, **FeeAlert**
+(India coaching), plus re-checks of Edumi, Shikkha, Penless, BrainSton,
+CoachStack, SchoolDesk, Teachmint, Classplus, Fedena, OpenEduCat, Moodle.
+
+### 9.1 What the fresh research changed
+
+- **Biddaan is the most direct new BD rival.** Cloud EMS+LMS: QR/OTP/face
+  attendance with auto-SMS, online exams with anti-cheat (tab-switch),
+  bKash/Nagad/Rocket collection via SSLCommerz/bKash Merchant/ShurjoPay,
+  **coupon campaigns** (% or fixed, expiry, per-coupon use limit),
+  EduShop course/notes/model-test selling with coupons, website + lead
+  management + **SMS marketing**, student/guardian portal in every pack,
+  Zoom live classes with auto-recordings, data on AWS, export anytime,
+  backup kept 30 days after cancellation, SMS recharged separately,
+  student caps per pack (Essential 150 / Complete 350, extra per
+  student), no self-serve trial (demo only). Their own FAQ confirms the
+  model: internet required, monthly/yearly subscription, SMS extra.
+  A rival comparison (Course37, checked 15 Sep 2026) lists a
+  "Bidyaan" at ৳10/15/20 per student/month — treat as unverified
+  positioning, possibly a different product spelling.
+- **Shikkha's Nov 2026 price list is now fully published** (Basic
+  ৳2,000/mo ≤300 → ৳16,000 ≤8,000; Standard adds SMS gateway + purchase/
+  inventory; Premium adds payment gateway + website; setup ৳2,000–5,000;
+  SMS credit bought inside; QR attendance + question bank/OMR in every
+  plan; ZKTeco/RFID devices extra). Their own framing of owner pain —
+  batches keep changing, fees hard to chase, marking eats an evening,
+  enquiries get lost, per-class teacher pay causes arguments — matches
+  CM's existing strengths and points at batch-transfer workflow (§9.2).
+- **Edumi** now also advertises AI-assisted report cards, an installable
+  app, attendance-drop flagging, and states plainly: cloud, internet
+  required, ৳1,990/3,990/5,500 monthly tiers, every feature every plan,
+  no setup fee, 30 days free. Live with paying institutions since
+  Oct 2026 (their claim).
+- **Penless** re-confirmed: ৳500–2,074/mo by student band, 2 months free
+  yearly, SMS recharged separately, branded subdomain website.
+- **BrainSton CoMS** re-confirmed plus: discounts with optional admin
+  approval, admission approval queue, part-payment admission, combined
+  leaderboards, pass/fail rules at six levels, branch wallets/payouts,
+  rotating-QR door attendance, AI doubt solving. BrainSton LMS adds
+  drip-release courses, device limits, community, website builder.
+- **BD school ERP depth is rising**: Klaybyte (late marking, staff
+  attendance, leave applications/approvals/**balances**, purchase orders,
+  SMS/WhatsApp opt-out lists + delivery reports, sibling recognition),
+  Iskuly (staff attendance + leave balances, reception/campus ops,
+  vendors + purchase orders, ZKTeco punch review), Z8School (inventory
+  purchases/suppliers, **fixed assets with depreciation**, leave
+  balances, provident fund, bank advice; ৳2–10/student/mo + installation
+  ৳5,000–15,000), TrustEdu (TC + dropout tracking, staff appraisals,
+  visitor logs, vendor management), SchoolDesk (guardian PIN portal,
+  duty roster, ৳8/student/mo, one-time ৳50,000 + ৳9,000/yr support/
+  updates on-premises, office needs internet — their words).
+- **Global coaching workflows CM lacked**: EzSchools (₹2–5/student/mo —
+  demo classes, one-click batch transfer, extra-class/cancellation/
+  substitute handling, **doubt threads**, **anonymous faculty ratings**
+  with PTM notes, percentile + chapter accuracy); DigiPix/iVake/
+  Scratchboard (counsellor round-robin assignment, demo/trial-class
+  attendance against the enquiry, **discount authority limits with
+  manager approval above them**, **post-dated cheque register** with
+  presentation/bounce handling, refund prorated by sessions, source/
+  campaign/referrer carried onto the student record, cost per retained
+  student); FeeAlert (WhatsApp-first, no parent app — a direct answer
+  to app friction); Fedena (automatic timetable generator as paid
+  Ultimate module, feedback/survey forms plugin, visitor gate
+  management, transfer certificates); OpenEduCat (AI auto-timetable is a
+  paid add-on, predictive analytics/BI enterprise-only, faculty workload
+  + leave balances); Moodle (competency frameworks/learning plans,
+  badges, rubric grading, peer assessment); ClassCampus (student
+  promotion + academic-year closing/locking, TC/migration, counselling
+  cases, facility booking).
+- **Complaints / friction evidence**: Classplus — quote-only pricing,
+  reported ₹15,000–50,000+/yr, commission on course sales, SMS/WhatsApp
+  credits extra, GST/gateway/renewal/storage add-ons, no-refund
+  fixed-term terms, app-ownership transfer disputes, parents refusing
+  another app (FeeAlert/Grovia/Edural/iTechGuides roundups, vendor-
+  authored in part — directionally consistent, not audited).
+  Teachmint — quote-only, reported ₹18,000–36,000+/yr, heavy for small
+  centres, app-login friction for receipts. BD e-learning satisfaction
+  research: poor internet and weak technical support are top student
+  complaints — the offline argument in one line. Persistent
+  telemarketing after giving a number to big BD coaching brands is a
+  visible guardian complaint — CM's copy-only, owner-controlled
+  messaging is the respectful opposite; never auto-blast.
+
+### 9.2 New findings → implemented (offline, no paid API)
+
+Implemented genuinely in this wave: pure logic in
+`src/shared/growth.ts` (24 tests, `tests/growth.test.ts`), 17 new
+entities in `src/shared/entities.ts` (additive tables; RBAC automatic
+from each entity's module — admission/people/academic/exam/finance/
+admin; BN field labels for every field), and a **Growth & Controls**
+hub screen (`src/renderer/pages/GrowthPages.tsx`, BN/EN, Bengali
+digits/money/dates in বাংলা mode). Money stays integer paisa; records
+never silently post to the ledger or change an invoice — the screen
+says so where it matters, and the normal finance/admission flow stays
+the single money path.
+
+| # | New finding (source) | CM implementation |
+|---|---|---|
+| 28 | Coupon campaigns with expiry + use limit (Biddaan) | `coupons` + `couponRedemptions`; checker validates status/window/course/use-limit, % or fixed with cap; redemption recorded, invoice discount still applied via normal finance flow |
+| 29 | Referral incentives + referrer carried to admission (DigiPix, BD word-of-mouth) | `referrals` with reward kind/amount/status, conversion + due/paid reward summary, self-referral phone flag |
+| 30 | Trial/demo class booking + outcome vs enquiry (EzSchools, DigiPix, Scratchboard) | `trialClasses` (Booked/Attended/No-show/Converted/Cancelled) + funnel % |
+| 31 | Anonymous faculty ratings / feedback surveys (EzSchools, Fedena Forms) | `feedbackResponses` (1–5, anonymous flag, category/teacher/batch) + average/low-rating summary; invalid ratings never skew averages |
+| 32 | Doubt-clearing queue (EzSchools; BrainSton AI version deferred) | `doubtTickets` human queue: open/overdue (>2 days)/avg wait; teacher answers recorded |
+| 33 | Early-warning / dropout risk (Edumi attendance-drop flag, OpenEduCat predictive, ClassCampus) | Transparent rule-based score (attendance, streak, marks level+trend, overdue fees) with named reasons — labelled not-AI, a call list not a label |
+| 34 | Automatic timetable generator (Fedena Ultimate, OpenEduCat paid add-on) | Local constraint solver: places weekly sessions avoiding teacher/batch/room clashes vs existing routine, spreads across days, preview-then-save, unplaced reported |
+| 35 | Batch transfer + promotion (Shikkha pain point, EzSchools, ClassCampus) | `batchTransfers` with target-batch capacity check + fee-adjustment record; enrollment move stays in admission flow |
+| 36 | Post-dated cheque register (DigiPix) | `cheques`: presentation dates, due-soon/overdue lists, bounced/cleared totals |
+| 37 | Vendors + purchase orders (Shikkha Standard, Klaybyte, Iskuly) | `vendors` + `purchaseOrders`: payable balance, awaiting-delivery count |
+| 38 | Visitor / gate log (Fedena, TrustEdu) | `visitors`: inside-now count, stale check-in warning |
+| 39 | Leave balances + staff attendance (Klaybyte, Iskuly, OpenEduCat) | `leaveAllocations` + balance vs approved leave; monthly teacher/staff attendance summary over existing attendance records |
+| 40 | Discount authority limits + approval queue (BrainSton, DigiPix, iVake) | `discountApprovals` + limit checker + pending amount summary |
+| 41 | Result recheck/scrutiny workflow (board-exam culture; result-correction approvals in Indian ERPs) | `recheckRequests`: original vs revised marks, delta list, fee total |
+| 42 | Fixed-asset depreciation (Z8School) | Straight-line current value per asset (5-yr default shown on screen) |
+| 43 | Birthday / greeting list (guardian-relationship staple) | Upcoming birthdays (30 days) from student DOB, year-wrap safe |
+| 44 | Recurring expense scheduler + budget vs actual (rent/utilities reality; ERP budget modules) | `recurringExpenses` due list with one-click explicit expense creation + next-date advance; `budgets` vs actual by category/month with over-budget flag |
+| 45 | WhatsApp-first contact without an app (FeeAlert, CoachStack) | Click-to-chat `wa.me` links with prefilled message and BD number normalisation — user clicks and sends in WhatsApp; CM sends nothing, no API |
+| 46 | Achievement badges (Moodle) | `achievementBadges` award/revoke records + per-student counts (certificates already existed) |
+
+### 9.3 New findings → deferred, with reasons
+
+| Finding | Reason |
+|---|---|
+| Online course selling / EduShop / drip content / device limits (Biddaan, Classplus, BrainSton LMS) | Hosting, payment gateway, DRM and app maintenance — different product; link records + materials already cover the offline need |
+| Anti-cheat online exams (tab-switch detection), AI doubt solving, AI report cards/question generation (Biddaan, BrainSton, Edumi, Teachmint EduAI) | Needs student devices online and/or paid AI APIs; accuracy unverifiable. Human doubt queue + MCQ engine are the honest equivalents |
+| SMS marketing blasts, opt-out/delivery-report infrastructure (Biddaan, Klaybyte) | Paid gateway; copy-only templates + click-to-chat keep the owner in control and guardians un-spammed |
+| Face/OTP attendance, ZKTeco punch integration (Biddaan, Iskuly, Shikkha) | Hardware/vendor protocols per device; barcode admit entry already covers the demo need |
+| Competency frameworks / learning plans / rubric & peer grading (Moodle) | University-LMS depth; chapter analysis + syllabus coverage + progress cards cover coaching need. Revisit only if a coaching owner asks |
+| Academic-year closing/locking, TC/migration formats (ClassCampus, TrustEdu, Fedena) | Locking rules and TC wording must match BD board/institute practice — needs verified format research, not guessing; certificates + lifecycle already exist |
+| Counsellor round-robin auto-assignment, cost-per-retained-student (DigiPix) | Enquiry funnel + source/referral tracking now cover the data; auto-assignment is a small follow-up if owners ask |
+| Provident fund / bank-advice payroll files (Z8School) | School-MPO payroll shape, not coaching; payroll models + salary slips already deeper for coaching |
+| Facility/room booking calendar, counselling case files (ClassCampus) | Classrooms + routine conflicts + student notes cover current need; booking calendar is a possible follow-up |
+| MCP/AI-client data endpoint (SchoolDesk) | Exposes student data to external AI services — privacy/security risk, opposite of the offline promise |
+
+### 9.4 Value-for-money, stated plainly (2026-12-22 prices as advertised)
+
+A 300-student centre, software only, before SMS/gateway/devices:
+
+| Option | Year 1 | 3 years | Notes |
+|---|---|---|---|
+| Shikkha Standard (≤300) | ৳30,000 + setup ৳2,000–5,000 | ~৳90,000+ | SMS credit extra; Premium (gateway+website) ৳48,000/yr |
+| Edumi (≤450) | ৳23,880 | ৳71,640 | Every feature; SMS/payment add-ons extra; internet required |
+| Penless Growth (120–220) | ~৳17,988 | ~৳53,964 | SMS separate — their example SMS bill can exceed the software |
+| SchoolDesk (300 students) | ৳28,800 + setup | ~৳86,400 | 6 SMS/student/yr incl., extra ৳0.50–0.80; one-time ৳50,000 + ৳9,000/yr support |
+| Biddaan | Not published (demo quote) | — | Student caps per pack, SMS extra, AWS-hosted |
+| Classplus / Teachmint (India) | ₹15,000–50,000+ / ₹18,000–36,000+ | 3× that | Quote-only, commission/add-ons reported, no BN/BDT/MFS workflow |
+| **MERQO CM** | **One-time licence** | **Same one-time licence** | No per-student fee, no SMS bill, no internet, data on the owner's PC, LAN multi-PC, every module included — including the wave-2 growth/controls above that rivals gate behind Standard/Premium/Ultimate tiers |
+
+The honest trade-off, unchanged: rivals include guardian app/portal,
+online payment and a website because they are cloud subscriptions;
+CM deliberately does not, and replaces them with copy-ready messages,
+click-to-chat links, printed progress/diary/meeting documents and
+manual MFS recording. An owner who must have a guardian app should buy
+the subscription; an owner who wants to pay once and own their data
+offline gets more back-office depth (ledger, payroll models, question
+bank, seat plans, defaulter workflow, coupons/referrals/trials,
+feedback, early warning, routine generator) for a single payment.
+
+### 9.5 Wave-2 sources (accessed 2026-12-22)
+
+Biddaan https://biddaan.com/en · https://biddaan.com/en/features/payment-collection ·
+https://biddaan.com/en/features · https://biddaan.com/en/faq ·
+https://biddaan.com/en/about · Course37 vs Bidyaan https://course37.com/compare/bidyaan ·
+Shikkha https://shikkha.io/blog/coaching-center-management-software-in-bangladesh/ ·
+https://shikkha.io/blog/school-management-software-price-in-bangladesh/ ·
+Edumi https://www.edumi.bd/en/ · https://www.edumi.bd/en/coaching-center-website/ ·
+Penless https://penlesseducation.com/en · CoachStack https://www.getcoachstack.com/ ·
+BrainSton https://brainstoncoms.com/en · https://www.brainstonlms.com/en ·
+SchoolDesk https://school.jonakisoft.com/ · https://www.jonakisoft.com/software/schooldesk ·
+https://school.jonakisoft.com/how-it-works · Klaybyte https://klaybyte.com/products/klaybyte-school ·
+Iskuly https://www.iskuly.com/product · TrustEdu https://www.trusteduerp.com/ ·
+Z8School https://z8school.online/school-management-software-trial-version-bangladesh-with-free-training ·
+BD price roundup https://softtechbro.com/2026/12/15/school-management-software-price-in-bangladesh/ ·
+Encoderbase guide https://encoderbase.com/blog/coaching-center-management-software-bangladesh
+EzSchools https://www.ezschools.in/coaching · DigiPix https://www.digipixmedia.in/edtech/erp/coaching ·
+iVake https://www.ivake.com/coaching-institute-management ·
+Scratchboard https://scratchboard.cloud/marketplace/training-institute ·
+SiteBuildIndia https://sitebuildindia.com/products/coaching-institute-software ·
+FeeAlert https://www.feealert.in/compare/best-coaching-software ·
+Grovia https://groviaos.com/blog/best-coaching-institute-management-software-india-2026 ·
+https://groviaos.com/industries/education/compare ·
+Classplus pricing/complaints https://edural.com/blog/classplus-pricing-india ·
+https://www.itechguides.com/classplus-reviews-2025-pros-cons-ratings-pricing-and-alternatives/ ·
+Fedena https://fedena.com/feature-tour/ultimate-modules ·
+OpenEduCat https://openeducat.org/open-source-school-management-system/ ·
+https://openeducat.org/solutions/free-school-management-system/ ·
+Moodle https://moodle.com/news/new-moodle-3-1-support-competency-based-education/ ·
+https://www.betterbuys.com/lms/reviews/moodle/ · ClassCampus https://www.classcampus.in/features ·
+early-warning pattern https://www.nxiora.com/blog/attendance-analytics-identifying-at-risk-students-early
+
 ## Sources
 
 Bangladesh coaching: Edumi https://www.edumi.bd/en/coaching-center-management-software/ ·

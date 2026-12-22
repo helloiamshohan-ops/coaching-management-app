@@ -837,7 +837,7 @@ describe('global search and dashboard aggregates vs seed', () => {
     const one = (sql: string, ...a: any[]) => Number((svc.db.prepare(sql).get(...a) as any)?.v ?? 0);
     const month = today().slice(0, 7);
     // known seed shape (seed.ts): 24 students (23 Active), 6 teachers, 4 staff,
-    // 4 batches, 5 courses, 2 branches, 2 published notices, 1 upcoming exam
+    // 4 batches, 5 courses, 2 branches, 2 published notices, 2 upcoming exams (today + model test)
     expect(dash.counts.students).toBe(23);
     expect(dash.counts.studentsTotal).toBe(24);
     expect(dash.counts.teachers).toBe(6);
@@ -846,7 +846,7 @@ describe('global search and dashboard aggregates vs seed', () => {
     expect(dash.counts.courses).toBe(5);
     expect(dash.counts.branches).toBe(2);
     expect(dash.counts.notices).toBe(2);
-    expect(dash.counts.upcomingExams).toBe(1);
+    expect(dash.counts.upcomingExams).toBe(2);
     expect(dash.counts.enquiriesNew).toBe(5);
     expect(dash.finance.billedThisMonth).toBe(one(
       `SELECT COALESCE(SUM(amount-discount+fine),0) v FROM invoices WHERE deleted_at IS NULL AND period=?`, month));

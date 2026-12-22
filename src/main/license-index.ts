@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import {
   decryptPrivateKey, encryptPrivateKey, generateKeyPair, generateLicense,
   parseLicense, extractLicenseKey, publicKeyFromPrivate, verifyLicense,
+  isEncryptedPrivateKeyEnvelope,
   type EncryptedPrivateKey,
 } from './licensing';
 import { parseDeviceId } from './fingerprint';
@@ -94,7 +95,12 @@ async function handle(method: string, p: Row): Promise<unknown> {
       const keyFile: KeyFile = parsed?.format === 'merqo-cm-license-generator-key' ? parsed
         : { format: 'merqo-cm-license-generator-key', v: 1, createdAt: new Date().toISOString(),
             publicKeyPem: parsed?.publicKeyPem ?? null, encryptedPrivateKey: parsed };
-      if (!keyFile.encryptedPrivateKey) throw new Error('Not a MERQO CM keystore file');
+      if (!isEncryptedPrivateKeyEnvelope(keyFile.encryptedPrivateKey)) {
+        throw new Error('Not a valid MERQO CM keystore file (encrypted key envelope is malformed)');
+      }
+      if (readKeyFile() && p.confirmReplace !== true) {
+        throw new Error('A signing key already exists. Importing replaces it — confirm the replacement first (export a backup of the current keystore).');
+      }
       writeJsonAtomic(keyFilePath(), keyFile);
       unlockedPrivateKeyPem = null; unlockedPublicKeyPem = null;
       return keyStatus();
@@ -105,8 +111,17 @@ async function handle(method: string, p: Row): Promise<unknown> {
     }
     case 'license.generate': case 'license.issue': {
       if (!unlockedPrivateKeyPem) throw new Error('Signing key is locked. Unlock it first.');
-      const device = parseDeviceId(str(p, 'deviceToken') || str(p, 'deviceId') || str(p, 'deviceFingerprint'));
+      const rawDevice = str(p, 'deviceToken') || str(p, 'deviceId') || str(p, 'deviceFingerprint');
+      const device = parseDeviceId(rawDevice);
       if (!device) throw new Error('Device token is not recognised (expected MCMDEV1.… from the customer PC)');
+      // A token carrying only weak components (hostname fallback / CPU id)
+      // is not unique to one PC — another PC with the same hostname would
+      // activate. Refuse to bind a paid license to it.
+      if (rawDevice.replace(/\s+/g, '').startsWith('MCMDEV1.')
+          && !Object.keys(device.components).some(
+            (n) => n !== 'hostFallback' && n !== 'processorId')) {
+        throw new Error('This device token has only a weak fingerprint (no hardware identifiers were readable on that PC). Ask the customer to run the app as administrator once / check BIOS serials, then send a fresh token.');
+      }
       const instituteId = str(p, 'instituteId') || str(p, 'businessId') || randomUUID();
       const licenseKey = generateLicense({
         instituteId, instituteName: str(p, 'instituteName') || str(p, 'businessName'),
@@ -130,10 +145,12 @@ async function handle(method: string, p: Row): Promise<unknown> {
       const raw = str(p, 'licenseKey') || str(p, 'key') || str(p, 'content');
       const key = extractLicenseKey(raw) ?? raw;
       const pub = unlockedPublicKeyPem ?? readKeyFile()?.publicKeyPem ?? undefined;
-      const res = verifyLicense(key, null, pub ? { publicKeyPem: pub } : {});
+      if (!pub) throw new Error('No signing key yet. Create or import the keystore first — validation needs its public key.');
+      const res = verifyLicense(key, null, { publicKeyPem: pub });
       return { valid: res.valid, reason: res.reason ?? null, payload: res.payload ?? null };
     }
     case 'history.list': case 'license.history': {
+      if (!unlockedPrivateKeyPem) throw new Error('Signing key is locked. Unlock it to view issued-license history.');
       const entries = readHistory();
       return { entries, rows: entries, total: entries.length };
     }
@@ -152,7 +169,7 @@ else {
     });
     win = new BrowserWindow({
       width: 1100, height: 820, minWidth: 820, minHeight: 600,
-      title: 'MERQO CM License Generator', autoHideMenuBar: true, backgroundColor: '#F7FAF8',
+      title: 'MERQO CM License Generator', autoHideMenuBar: true, backgroundColor: '#f7f9fd',
       webPreferences: { preload: path.join(__dirname, '../preload/license.js'),
         contextIsolation: true, nodeIntegration: false, sandbox: true },
     });

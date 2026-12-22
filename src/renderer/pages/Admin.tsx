@@ -49,7 +49,8 @@ function General({ lang, setLang }: any) {
   const [institute, setInstitute] = useState<Row>({ ...(app.institute ?? {}) });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [pw, setPw] = useState({ current: '', next: '' });
+  const [pw, setPw] = useState({ current: '', next: '', confirm: '' });
+  const [pwBusy, setPwBusy] = useState(false);
   const logoRef = useRef<HTMLInputElement>(null);
   const instEntity = entityByKey('institutes')!;
 
@@ -69,6 +70,9 @@ function General({ lang, setLang }: any) {
   }, []);
 
   const saveInstitute = async () => {
+    if (!String(institute.name ?? '').trim()) {
+      app.toast(`${t('instituteName')}: ${t('required')}`, 'err'); return;
+    }
     setBusy(true);
     try {
       if (institute.id) { const { logo, logoDataUrl, ...rest } = institute; void logo; void logoDataUrl; await call('institutes.update', rest); }
@@ -80,6 +84,8 @@ function General({ lang, setLang }: any) {
   };
 
   const onLogo = (file: File) => {
+    if (!file.type.startsWith('image/')) { app.toast(t('error'), 'err'); return; }
+    if (file.size > 2 * 1024 * 1024) { app.toast(t('logoTooLarge'), 'err'); return; }
     const reader = new FileReader();
     reader.onload = async () => {
       const dataUrl = String(reader.result);
@@ -93,12 +99,16 @@ function General({ lang, setLang }: any) {
   };
 
   const changePassword = async () => {
-    if (!pw.current || pw.next.length < 6) { app.toast(t('required'), 'err'); return; }
+    if (!pw.current) { app.toast(`${t('currentPassword')}: ${t('required')}`, 'err'); return; }
+    if (pw.next.length < 6) { app.toast(t('passwordTooShort'), 'err'); return; }
+    if (pw.next !== pw.confirm) { app.toast(t('passwordMismatch'), 'err'); return; }
+    setPwBusy(true);
     try {
       await callAny(['auth.changePassword', 'users.changePassword'],
         { currentPassword: pw.current, newPassword: pw.next, password: pw.next });
-      app.toast(t('saved')); setPw({ current: '', next: '' });
+      app.toast(t('saved')); setPw({ current: '', next: '', confirm: '' });
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setPwBusy(false);
   };
 
   if (loading) return <Spinner />;
@@ -113,8 +123,11 @@ function General({ lang, setLang }: any) {
               <Upload size={15} />{t('uploadLogo')}</button>
             {(institute.logoDataUrl ?? institute.logo) && <button className="btn ghost danger-text" disabled={app.readOnly}
               onClick={async () => {
-                setInstitute({ ...institute, logo: null, logoDataUrl: null });
-                await call('settings.removeLogo', {}).catch(() => {});
+                try {
+                  await call('settings.removeLogo', {});
+                  setInstitute({ ...institute, logo: null, logoDataUrl: null });
+                  app.toast(t('saved'));
+                } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
                 await app.refreshStatus();
               }}>{t('removeLogo')}</button>}
             <input ref={logoRef} type="file" accept="image/*" hidden
@@ -152,9 +165,12 @@ function General({ lang, setLang }: any) {
           <label className="form-field"><span>{t('newPassword')}</span>
             <input type="password" className="input" value={pw.next}
               onChange={e => setPw({ ...pw, next: e.target.value })} /></label>
+          <label className="form-field"><span>{t('confirmPassword')}</span>
+            <input type="password" className="input" value={pw.confirm}
+              onChange={e => setPw({ ...pw, confirm: e.target.value })} /></label>
         </div>
         <div className="modal-actions">
-          <button className="btn primary" disabled={app.readOnly} onClick={changePassword}>
+          <button className="btn primary" disabled={app.readOnly || pwBusy} onClick={changePassword}>
             <ShieldCheck size={15} />{t('changePassword')}</button>
         </div>
       </section>
@@ -173,12 +189,16 @@ function Modules() {
     }).catch(() => {});
   }, []);
   const save = async (next: Record<string, boolean>) => {
+    const prev = mods;
     setMods(next); setBusy(true);
     try {
-      await callAny(['settings.update', 'settings.setModules'], { modules: next, moduleToggles: next });
+      await call('settings.update', { modules: next });
       app.toast(t('saved'));
       await app.refreshStatus();
-    } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    } catch (e: any) {
+      setMods(prev); // never show a toggle the service rejected
+      app.toast(e.message || t('error'), 'err');
+    }
     setBusy(false);
   };
   return (
@@ -208,11 +228,12 @@ function UsersRoles() {
   const [roleForm, setRoleForm] = useState<Row | null>(null);
 
   const load = useCallback(async () => {
+    if (app.readOnly) { setLoading(false); return; } // demo: not part of demo surface
     setLoading(true); setError('');
     try {
       const [u, r] = await Promise.all([
-        callAny(['users.list', 'auth.users'], { page: 1, pageSize: 200 }).then(rowsOf).catch(() => ({ rows: [], total: 0 })),
-        callAny(['roles.list', 'auth.roles'], { page: 1, pageSize: 200 }).then(rowsOf).catch(() => ({ rows: [], total: 0 })),
+        call('users.list', { page: 1, pageSize: 200 }).then(rowsOf),
+        call('roles.list', { page: 1, pageSize: 200 }).then(rowsOf),
       ]);
       setUsers(u.rows); setRoles(r.rows);
     } catch (e: any) { setError(e.message || t('error')); }
@@ -221,7 +242,12 @@ function UsersRoles() {
   useEffect(() => { load(); }, [load]);
 
   const saveUser = async () => {
-    if (!userForm?.username || (!userForm.id && !userForm.password)) { app.toast(t('required'), 'err'); return; }
+    if (!userForm || !String(userForm.username ?? '').trim() || (!userForm.id && !userForm.password)) {
+      app.toast(t('required'), 'err'); return;
+    }
+    if (userForm.password && userForm.password.length < 6) {
+      app.toast(t('passwordTooShort'), 'err'); return;
+    }
     try {
       if (userForm.id) await callAny(['users.update'], userForm);
       else await callAny(['users.create', 'auth.createUser'], userForm);
@@ -229,7 +255,7 @@ function UsersRoles() {
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
   const saveRole = async () => {
-    if (!roleForm?.name) { app.toast(t('required'), 'err'); return; }
+    if (!roleForm || !String(roleForm.name ?? '').trim()) { app.toast(t('required'), 'err'); return; }
     try {
       const payload = { ...roleForm, permissions: roleForm.permissions ?? {} };
       if (roleForm.id) await call('roles.update', payload);
@@ -260,27 +286,37 @@ function UsersRoles() {
     return p;
   };
   const togglePerm = (mod: string, act: string) => {
-    const perms = { ...permsOf(roleForm ?? {}) };
+    let perms = { ...permsOf(roleForm ?? {}) };
+    if ((perms['*'] ?? []).includes('*')) {
+      // Expand the wildcard first, otherwise unchecking can never take effect.
+      perms = Object.fromEntries(MODULES.map(m => [m, [...ACTIONS]]));
+    }
     const list = new Set(perms[mod] ?? []);
     list.has(act) ? list.delete(act) : list.add(act);
     perms[mod] = [...list];
     setRoleForm({ ...(roleForm ?? {}), permissions: perms });
   };
+  const actionLabel = (a: string) => ctx.lang === 'bn'
+    ? ({ view: 'দেখুন', create: 'তৈরি', edit: 'সম্পাদনা', delete: 'মুছুন',
+        print: 'প্রিন্ট', export: 'রপ্তানি', approve: 'অনুমোদন', manage: 'পরিচালনা' } as Row)[a] ?? a
+    : a;
 
   if (loading) return <Spinner />;
   if (error) return <ErrorBox msg={error} onRetry={load} />;
+  if (app.readOnly) return (
+    <section className="card pad"><p className="muted">{t('demoBanner')}</p></section>);
   return (
     <div className="admin-grid">
       <section className="card table-card">
         <div className="card-title">{t('users')}
-          {!app.readOnly && <button className="btn primary small" onClick={() => setUserForm({ role: roles[0]?.name ?? 'admin' })}>
+          {!app.readOnly && <button className="btn primary small" onClick={() => setUserForm({ role_id: roles[0]?.id ?? '' })}>
             <Plus size={14} />{t('createUser')}</button>}</div>
         {users.length === 0 ? <Empty /> : (
           <div className="table-scroll"><table className="table">
             <thead><tr><th>{t('username')}</th><th>{t('fullName')}</th><th>{t('role')}</th><th>{t('status')}</th><th /></tr></thead>
             <tbody>{users.map(u => (
               <tr key={u.id}><td className="strong">{u.username}</td><td>{u.name ?? u.fullName ?? '—'}</td>
-                <td>{u.role_name ?? u.role ?? '—'}</td><td>{ctx.opt(u.active === 0 || u.active === false ? 'Inactive' : 'Active')}</td>
+                <td>{ctx.opt(u.role_name ?? u.role ?? '—')}</td><td>{ctx.opt(u.active === 0 || u.active === false ? 'Inactive' : 'Active')}</td>
                 <td className="actions-col">
                   {!app.readOnly && <button className="btn ghost small" onClick={() => setUserForm({ ...u, password: '' })}>{t('edit')}</button>}
                   {!app.readOnly && <button className="icon-btn danger" onClick={() => remove('users', u)}><Trash2 size={15} /></button>}
@@ -350,7 +386,7 @@ function UsersRoles() {
             <input className="input" value={roleForm.name ?? ''}
               onChange={e => setRoleForm({ ...roleForm, name: e.target.value })} /></label>
           <div className="table-scroll rbac-scroll"><table className="table rbac">
-            <thead><tr><th>{t('modules')}</th>{ACTIONS.map(a => <th key={a}>{a}</th>)}</tr></thead>
+            <thead><tr><th>{t('modules')}</th>{ACTIONS.map(a => <th key={a}>{actionLabel(a)}</th>)}</tr></thead>
             <tbody>
               {MODULES.map(m => {
                 const perms = permsOf(roleForm);
@@ -386,14 +422,16 @@ function Backup() {
   const fileRef = useRef<HTMLInputElement>(null);
   const branchRef = useRef<HTMLInputElement>(null);
 
+  const [loadError, setLoadError] = useState('');
   const load = useCallback(async () => {
-    setLoading(true);
+    if (app.readOnly) { setLoading(false); return; }
+    setLoading(true); setLoadError('');
     try {
-      const res: any = await callAny(['backup.list', 'backups.list'], {});
+      const res: any = await call('backup.list', {});
       setBackups(rowsOf(res).rows.length ? rowsOf(res).rows : (res?.backups ?? []));
-    } catch { setBackups([]); }
+    } catch (e: any) { setBackups([]); setLoadError(e.message || t('error')); }
     setLoading(false);
-  }, []);
+  }, []); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
 
   const run = async (fn: () => Promise<any>, after?: () => void) => {
@@ -413,7 +451,7 @@ function Backup() {
           <DatabaseBackup size={15} />{t('createBackup')}</button>
         <button className="btn ghost" disabled={busy || app.readOnly} onClick={() => fileRef.current?.click()}>
           <Upload size={15} />{t('restore')} ({t('chooseFile')})</button>
-        <button className="btn ghost" disabled={busy || !branchId || branchPass.length < 8}
+        <button className="btn ghost" disabled={busy || app.readOnly || !branchId || branchPass.length < 8}
           onClick={() => run(async () => {
             const res: any = await call('branch.export', { branch_id: branchId, passphrase: branchPass });
             if (res?.content) downloadText(res.filename ?? 'merqo-cm-branch.json', res.content, 'application/json');
@@ -434,7 +472,7 @@ function Backup() {
         }} />
         <input ref={branchRef} type="file" hidden onChange={e => {
           const f = e.target.files?.[0]; e.target.value = '';
-          if (f) run(async () => {
+          if (f && window.confirm(t('backupHint'))) run(async () => {
             const content = await f.text();
             return call('branch.import', { content, passphrase: branchPass });
           }, load);
@@ -448,7 +486,8 @@ function Backup() {
             onChange={e => setBranchPass(e.target.value)} /></label>
       </div>
       <h3 className="mt">{t('backups')}</h3>
-      {loading ? <Spinner /> : backups.length === 0 ? <Empty /> : (
+      {loading ? <Spinner /> : loadError ? <ErrorBox msg={loadError} onRetry={load} />
+        : backups.length === 0 ? <Empty /> : (
         <div className="table-scroll"><table className="table">
           <thead><tr><th>{t('backup')}</th><th>{t('date')}</th><th>{t('total')}</th><th /></tr></thead>
           <tbody>{backups.map((b, i) => (
@@ -515,9 +554,15 @@ function Lan() {
           <input className="input" placeholder="192.168.0.10" value={host} onChange={e => setHost(e.target.value)} /></label>
       </div>
       <div className="quick-row">
-        <button className="btn primary" disabled={busy || !host || app.readOnly}
-          onClick={() => run(['lan.connect'], { host, address: host, port: 47822 })}>{t('connectClient')}</button>
-        {mode === 'client' && <button className="btn ghost" disabled={busy}
+        <button className="btn primary" disabled={busy || !host.trim() || app.readOnly}
+          onClick={() => {
+            const h = host.trim();
+            if (!/^[a-zA-Z0-9.-]+$/.test(h) || h.startsWith('.') || h.includes('..')) {
+              app.toast(t('invalidHost'), 'err'); return;
+            }
+            run(['lan.connect'], { host: h, address: h, port: 47822 });
+          }}>{t('connectClient')}</button>
+        {mode === 'client' && <button className="btn ghost" disabled={busy || app.readOnly}
           onClick={() => run(['lan.disconnect'])}>{t('disconnect')}</button>}
       </div>
     </section>
@@ -537,7 +582,7 @@ function About() {
         <div><dt>{t('owner')}</dt><dd>Shohan Khan</dd></div>
         <div><dt>{t('developer')}</dt><dd>Shohan Khan · helloiamshohan@gmail.com</dd></div>
         <div><dt>{t('contact')}</dt><dd>merqoonline@gmail.com</dd></div>
-        <div><dt>{t('version')}</dt><dd>{ctx.lang === 'bn' ? bnDigits(String(app.status?.version ?? '0.2.0')) : (app.status?.version ?? '0.2.0')}</dd></div>
+        <div><dt>{t('version')}</dt><dd>{ctx.lang === 'bn' ? bnDigits(String(app.status?.version ?? '—')) : (app.status?.version ?? '—')}</dd></div>
         <div><dt>{t('license')}</dt><dd>{app.status?.licensed
           ? `${lic.type === 'lifetime' || !lic.expiresAt ? t('lifetime') : `${t('expires')}: ${ctx.date(lic.expiresAt)}`}`
           : t('notLicensed')}</dd></div>

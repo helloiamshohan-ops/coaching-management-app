@@ -106,6 +106,7 @@ const en = {
   port: 'Port', latency: 'Latency',
   // Competitor-gap waves 1-3
   guardianHub: 'Guardian Communication', examDay: 'Exam Day', operationsHub: 'Operations',
+  growthHub: 'Growth & Controls',
   defaulterBoard: 'Fee Defaulter Board', progressReport: 'Progress Report',
   seatPlan: 'Seat Plan & Duty', barcodeEntry: 'Barcode Admit Entry',
   atRisk: 'At-Risk Students', substitutionPlanner: 'Substitution Planner',
@@ -175,6 +176,16 @@ const en = {
   totalAmount: 'Total Amount', transport: 'Transport',
   transportNote: 'Transport records only — no live vehicle tracking.',
   unavailable: 'Unavailable', warrantyExpiring: 'Warranty Expiring Soon',
+  prev: 'Previous', next: 'Next', selectRecord: 'Select a record first',
+  invalidRange: 'From date must not be after To date',
+  confirmGenerate: 'Generate monthly invoices for this period?',
+  exceedFullMarks: 'Total marks exceed the full marks',
+  negativeValue: 'Value cannot be negative',
+  passwordTooShort: 'Password must be at least 6 characters',
+  passwordMismatch: 'New passwords do not match', confirmPassword: 'Confirm New Password',
+  logoTooLarge: 'Logo image must be under 2 MB',
+  invalidHost: 'Enter a valid host IP address or hostname',
+  markSomeone: 'Mark at least one student first', category: 'Category',
 };
 
 const bn: typeof en = {
@@ -280,6 +291,7 @@ const bn: typeof en = {
   examsInRange: 'নির্বাচিত সময়ের পরীক্ষা', eventsInRange: 'নির্বাচিত সময়ের ইভেন্ট',
   port: 'পোর্ট', latency: 'লেটেন্সি',
   guardianHub: 'অভিভাবক যোগাযোগ', examDay: 'পরীক্ষার দিন', operationsHub: 'পরিচালনা',
+  growthHub: 'বৃদ্ধি ও নিয়ন্ত্রণ',
   defaulterBoard: 'ফি বকেয়া বোর্ড', progressReport: 'অগ্রগতি প্রতিবেদন',
   seatPlan: 'আসন পরিকল্পনা ও দায়িত্ব', barcodeEntry: 'বারকোড প্রবেশ',
   atRisk: 'ঝুঁকিতে থাকা শিক্ষার্থী', substitutionPlanner: 'শিক্ষক বদলি পরিকল্পনা',
@@ -349,6 +361,16 @@ const bn: typeof en = {
   totalAmount: 'মোট পরিমাণ', transport: 'পরিবহন',
   transportNote: 'শুধু পরিবহনের রেকর্ড — যানবাহনের লাইভ অবস্থান নেই।',
   unavailable: 'অনুপলব্ধ', warrantyExpiring: 'ওয়ারেন্টি শীঘ্রই শেষ',
+  prev: 'আগের', next: 'পরের', selectRecord: 'আগে একটি রেকর্ড নির্বাচন করুন',
+  invalidRange: 'শুরুর তারিখ শেষের তারিখের পরে হতে পারবে না',
+  confirmGenerate: 'এই মাসের বিল তৈরি করবেন?',
+  exceedFullMarks: 'মোট নম্বর পূর্ণমানের বেশি হয়ে গেছে',
+  negativeValue: 'মান ঋণাত্মক হতে পারবে না',
+  passwordTooShort: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে',
+  passwordMismatch: 'নতুন পাসওয়ার্ড দুটি মিলছে না', confirmPassword: 'নতুন পাসওয়ার্ড আবার লিখুন',
+  logoTooLarge: 'লোগোর ছবি ২ এমবির কম হতে হবে',
+  invalidHost: 'সঠিক হোস্ট আইপি ঠিকানা বা হোস্টনেম লিখুন',
+  markSomeone: 'আগে অন্তত একজন শিক্ষার্থীকে চিহ্নিত করুন', category: 'খাত',
 };
 
 export type TKey = keyof typeof en;
@@ -469,6 +491,27 @@ const OPTION_BN: Record<string, string> = {
   Transcript: 'নম্বরপত্র', 'Guardian NID': 'অভিভাবকের পরিচয়পত্র',
   'Other Document': 'অন্যান্য নথি', Received: 'গ্রহণ করা হয়েছে',
   Registered: 'নিবন্ধিত', Converted: 'রূপান্তরিত',
+  True: 'সত্য', False: 'মিথ্যা', Current: 'চলতি', Advance: 'অগ্রিম',
+  'Final Notice': 'শেষ নোটিশ', 'Owner Review': 'মালিকের পর্যালোচনা',
+  'Guardian Call': 'অভিভাবককে ফোন', 'Follow-up': 'ফলো-আপ', Reminder: 'স্মরণ করিয়ে দেওয়া',
+  'Subject Match': 'বিষয়ে মিল', 'Hostel Fee': 'হোস্টেল ফি', 'Transport Fee': 'পরিবহন ফি',
+  'On approved leave': 'অনুমোদিত ছুটিতে আছেন',
+  'Teaching another class at that time': 'ওই সময়ে অন্য ক্লাস নিচ্ছেন',
+  'Already substituting at that time': 'ওই সময়ে ইতিমধ্যে বদলি ক্লাস নিচ্ছেন',
+  'Teaches this subject': 'এই বিষয় পড়ান',
+  Weekly: 'সাপ্তাহিক', Monthly: 'মাসিক', Quarterly: 'ত্রৈমাসিক', Yearly: 'বার্ষিক',
+  Paused: 'স্থগিত', Awarded: 'প্রদান করা হয়েছে',
+  Applied: 'প্রয়োগ করা হয়েছে', 'Fee Discount': 'ফিতে ছাড়', Gift: 'উপহার',
+  'Reward Due': 'পুরস্কার বাকি', 'Reward Paid': 'পুরস্কার দেওয়া হয়েছে',
+  Booked: 'বুক করা হয়েছে', 'No-show': 'আসেননি',
+  'Guardian Satisfaction': 'অভিভাবকের সন্তুষ্টি', 'Other Feedback': 'অন্যান্য মতামত',
+  Guardian: 'অভিভাবক', Reviewed: 'পর্যালোচনা করা হয়েছে', 'Action Taken': 'ব্যবস্থা নেওয়া হয়েছে',
+  Normal: 'সাধারণ', High: 'বেশি', Urgent: 'জরুরি', Answered: 'উত্তর দেওয়া হয়েছে',
+  Deposited: 'জমা দেওয়া হয়েছে', Cleared: 'ক্লিয়ার হয়েছে', Bounced: 'বাউন্স হয়েছে',
+  Books: 'বই', 'Other Vendor': 'অন্যান্য বিক্রেতা', Ordered: 'অর্ডার দেওয়া হয়েছে',
+  'Partially Received': 'আংশিক পাওয়া গেছে', Inside: 'ভেতরে আছেন', Left: 'চলে গেছেন',
+  Requested: 'অনুরোধ করা হয়েছে', 'Under Review': 'পর্যালোচনাধীন',
+  Changed: 'বদলেছে', Unchanged: 'বদলায়নি', 'Cash Reward': 'নগদ পুরস্কার',
 };
 export const optionLabel = (v: any, lang: Lang) =>
   v === null || v === undefined || v === '' ? '—' : lang === 'bn' ? (OPTION_BN[String(v)] ?? String(v)) : String(v);
@@ -490,14 +533,27 @@ export function fmtMoney(paisa: any, lang: Lang): string {
   const out = (taka < 0 ? '-' : '') + s;
   return lang === 'bn' ? bnDigits(out) : out;
 }
-export const toPaisa = (taka: any) => Math.round(Number(taka || 0) * 100);
+const BN_DIGIT_CHARS = '০১২৩৪৫৬৭৮৯';
+/** Bengali-digit input is accepted in both UI languages (identifiers stay Latin). */
+export const toLatinDigits = (v: any): string =>
+  String(v ?? '').replace(/[০-৯]/g, d => String(BN_DIGIT_CHARS.indexOf(d)));
+/** Parse a user-typed number in either digit script; NaN when not a number. */
+export const parseNumInput = (v: any): number => {
+  if (typeof v === 'number') return v;
+  const s = toLatinDigits(v).replace(/[৳,\s]/g, '').trim();
+  return s === '' ? NaN : Number(s);
+};
+export const toPaisa = (taka: any) => {
+  const n = parseNumInput(taka);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+};
 export const toTaka = (paisa: any) => Number(paisa ?? 0) / 100;
 
 const BN_MONTHS = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
 export function fmtDate(v: any, lang: Lang): string {
   if (!v) return '—';
   const d = new Date(String(v).length <= 10 ? String(v) + 'T00:00:00' : v);
-  if (isNaN(d.getTime())) return String(v);
+  if (isNaN(d.getTime())) return lang === 'bn' ? bnDigits(String(v)) : String(v);
   if (lang === 'bn') return bnDigits(`${d.getDate()} ${BN_MONTHS[d.getMonth()]} ${d.getFullYear()}`);
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }

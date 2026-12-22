@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { X, ChevronDown, ChevronLeft, ChevronRight, Inbox, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { call, listEntity, rowLabel, type Row } from '../api';
 import { useLang } from '../i18n';
@@ -41,6 +41,13 @@ export function Modal({ title, onClose, children, wide }: {
   title: string; onClose: () => void; children: React.ReactNode; wide?: boolean;
 }) {
   const { t } = useLang();
+  const modalRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Move focus into the dialog (first field, else the close button).
+    const el = modalRef.current?.querySelector<HTMLElement>(
+      'input:not([type="hidden"]), select, textarea, button');
+    el?.focus();
+  }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', h);
@@ -48,7 +55,7 @@ export function Modal({ title, onClose, children, wide }: {
   }, [onClose]);
   return (
     <div className="overlay modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={modalRef} className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <h2 className="grow">{title}</h2>
           <button className="icon-btn ghost" onClick={onClose} aria-label={t('close')}><X size={18} /></button>
@@ -59,11 +66,14 @@ export function Modal({ title, onClose, children, wide }: {
   );
 }
 
-export const Spinner = () => (
-  <div className="loading-state" role="status" aria-label="Loading">
-    <div className="spinner" />
-  </div>
-);
+export function Spinner() {
+  const { t } = useLang();
+  return (
+    <div className="loading-state" role="status" aria-label={t('loading')}>
+      <div className="spinner" />
+    </div>
+  );
+}
 export function Empty({ msg }: { msg?: string }) {
   const { t } = useLang();
   return (
@@ -95,21 +105,43 @@ export async function fetchRefs(entity: string, force = false): Promise<Row[]> {
 }
 export const clearRefCache = () => refCache.clear();
 
-export function RefPicker({ entity, value, onChange, placeholder, allowEmpty = true }: {
-  entity: string; value: any; onChange: (v: any) => void; placeholder?: string; allowEmpty?: boolean;
+export function RefPicker({ entity, value, onChange, placeholder, allowEmpty = true, id }: {
+  entity: string; value: any; onChange: (v: any) => void; placeholder?: string; allowEmpty?: boolean; id?: string;
 }) {
   const { t } = useLang();
   const [rows, setRows] = useState<Row[]>([]);
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const searchSeq = useRef(0);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    try { setRows(await fetchRefs(entity)); } catch { setRows([]); }
+    setLoading(true); setLoadError(false);
+    try { setRows(await fetchRefs(entity)); }
+    catch { setRows([]); setLoadError(true); }
     setLoading(false);
   }, [entity]);
+  // The initial list is capped (500); searching also queries the service
+  // so records beyond the cap stay reachable in large institutes.
+  useEffect(() => {
+    if (!open || !q.trim()) return;
+    const seq = ++searchSeq.current;
+    const timer = setTimeout(async () => {
+      try {
+        const { rows: found } = await listEntity(entity,
+          { page: 1, pageSize: 60, search: q.trim() });
+        if (seq !== searchSeq.current) return;
+        setRows(prev => {
+          const byId = new Map(prev.map(r => [String(r.id), r]));
+          for (const r of found) byId.set(String(r.id), r);
+          return [...byId.values()];
+        });
+      } catch { /* local filtering still applies */ }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [open, q, entity]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const h = (e: MouseEvent) => { if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false); };
@@ -123,16 +155,20 @@ export function RefPicker({ entity, value, onChange, placeholder, allowEmpty = t
 
   return (
     <div className="ref-picker" ref={boxRef}>
-      <button type="button" className="input ref-btn" onClick={() => { setOpen(o => !o); setQ(''); }}>
+      <button type="button" id={id} className="input ref-btn" aria-haspopup="listbox" aria-expanded={open}
+        onClick={() => { setOpen(o => !o); setQ(''); }}>
         <span className={selected ? '' : 'muted'}>{selected ? rowLabel(selected) : (placeholder || t('select'))}</span>
         <ChevronDown size={15} className="muted" />
       </button>
       {open && (
         <div className="ref-menu">
           <input autoFocus className="input" placeholder={t('search') + '…'} value={q}
-            onChange={e => setQ(e.target.value)} />
+            onChange={e => setQ(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }} />
           <div className="ref-list">
             {loading && <div className="ref-item muted">{t('loading')}</div>}
+            {loadError && !loading && (
+              <button type="button" className="ref-item" onClick={load}>{t('error')} — {t('retry')}</button>)}
             {allowEmpty && (
               <button type="button" className="ref-item" onClick={() => { onChange(''); setOpen(false); }}>—</button>
             )}
@@ -143,7 +179,7 @@ export function RefPicker({ entity, value, onChange, placeholder, allowEmpty = t
                 {(r.phone || r.roll) && <small>{[r.roll, r.phone].filter(Boolean).join(' · ')}</small>}
               </button>
             ))}
-            {!loading && filtered.length === 0 && <div className="ref-item muted">{t('searchNoResult')}</div>}
+            {!loading && !loadError && filtered.length === 0 && <div className="ref-item muted">{t('searchNoResult')}</div>}
           </div>
         </div>
       )}
@@ -157,10 +193,11 @@ export function FieldInput({ field, value, onChange }: {
 }) {
   const { lang, t, opt } = useLang();
   const label = lang === 'bn' ? field.bn : field.en;
-  const id = `f-${field.key}`;
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const id = `f-${uid}-${field.key}`;
   let control: React.ReactNode;
   if (field.type === 'ref' && field.ref) {
-    control = <RefPicker entity={field.ref} value={value ?? ''} onChange={onChange} />;
+    control = <RefPicker id={id} entity={field.ref} value={value ?? ''} onChange={onChange} />;
   } else if (field.type === 'select') {
     control = (
       <select id={id} className="input" value={value ?? ''} onChange={e => onChange(e.target.value)}>
@@ -180,13 +217,14 @@ export function FieldInput({ field, value, onChange }: {
     control = <textarea id={id} className="input" rows={field.key === 'logo' ? 2 : 3}
       value={value ?? ''} onChange={e => onChange(e.target.value)} />;
   } else {
+    const numeric = field.type === 'number' || field.type === 'money';
     const type = field.type === 'date' ? 'date' : field.type === 'time' ? 'time'
-      : field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel'
-      : (field.type === 'number' || field.type === 'money') ? 'number' : 'text';
+      : field.type === 'email' ? 'email' : field.type === 'phone' ? 'tel' : 'text';
+    // Numeric fields are text+inputMode so Bengali digits can be typed in
+    // either UI language; conversion happens in fromForm (parseNumInput).
     control = (
       <input id={id} className="input" type={type}
-        step={field.type === 'money' ? '0.01' : field.type === 'number' ? 'any' : undefined}
-        min={field.type === 'money' ? undefined : undefined}
+        inputMode={numeric ? 'decimal' : undefined}
         value={value ?? ''} onChange={e => onChange(e.target.value)} />
     );
   }
@@ -215,9 +253,9 @@ export function Pagination({ page, total, pageSize, onPage, onPageSize }: {
           aria-label={t('perPage')}>
           {[10, 20, 50, 100].map(s => <option key={s} value={s}>{n(s)} {t('perPage')}</option>)}
         </select>
-        <button className="icon-btn sm" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Prev">
+        <button className="icon-btn sm" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label={t('prev')}>
           <ChevronLeft size={17} /></button>
-        <button className="icon-btn sm" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next">
+        <button className="icon-btn sm" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label={t('next')}>
           <ChevronRight size={17} /></button>
       </div>
     </div>
@@ -278,10 +316,14 @@ export function StatCard({ icon, label, value, sub, tone, onClick }: {
   icon: React.ReactNode; label: string; value: string; sub?: string;
   tone?: 'navy' | 'amber' | 'teal' | 'rose'; onClick?: () => void;
 }) {
+  const inner = (<>
+    <span className="stat-icon">{icon}</span>
+    <span className="stat-text"><small>{label}</small><strong>{value}</strong>{sub && <em>{sub}</em>}</span>
+  </>);
+  if (!onClick) return <div className={`stat-card ${tone ?? 'navy'}`}>{inner}</div>;
   return (
-    <button type="button" className={`stat-card ${tone ?? 'navy'} ${onClick ? 'clickable' : ''}`} onClick={onClick}>
-      <span className="stat-icon">{icon}</span>
-      <span className="stat-text"><small>{label}</small><strong>{value}</strong>{sub && <em>{sub}</em>}</span>
+    <button type="button" className={`stat-card ${tone ?? 'navy'} clickable`} onClick={onClick}>
+      {inner}
     </button>
   );
 }

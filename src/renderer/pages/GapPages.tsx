@@ -8,7 +8,7 @@ import {
   CheckCircle2, Phone, Printer, Video, Package, Bus, BedDouble, Wrench,
 } from 'lucide-react';
 import { call, downloadText, listEntity, type Row } from '../api';
-import { useLang, todayISO, toPaisa } from '../i18n';
+import { useLang, todayISO, toPaisa, bnDigits, parseNumInput } from '../i18n';
 import CrudPage, { badgeTone } from '../components/CrudPage';
 import { Empty, ErrorBox, Modal, RefPicker, Spinner, entityByKey, fetchRefs, useApp } from '../components/ui';
 import './pages.css';
@@ -43,8 +43,18 @@ function pickTemplate(rows: Row[], ctx: Ctx): Row | null {
 function Tabs({ tabs, active, onChange }: {
   tabs: [string, string][]; active: string; onChange: (k: string) => void;
 }) {
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    e.preventDefault();
+    const i = tabs.findIndex(([k]) => k === active);
+    const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+    onChange(next[0]);
+    (e.currentTarget as HTMLElement)
+      .querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      [tabs.findIndex(([k]) => k === next[0])]?.focus();
+  };
   return (
-    <div className="range-bar" role="tablist">
+    <div className="range-bar" role="tablist" onKeyDown={onKey}>
       {tabs.map(([k, label]) => (
         <button key={k} role="tab" aria-selected={active === k}
           className={`chip ${active === k ? 'sel' : ''}`} onClick={() => onChange(k)}>{label}</button>
@@ -169,6 +179,8 @@ function CopyComposer() {
               onChange={e => setValues({ ...values, [k]: e.target.value })} /></label>
         ))}
       </div>
+      {templates.length === 0 && <Empty msg={L(ctx, 'No message templates yet — add one in the Templates tab.',
+        'এখনো কোনো বার্তার টেমপ্লেট নেই — টেমপ্লেট ট্যাব থেকে যোগ করুন।')} />}
       {preview && <div className="banner info" style={{ marginTop: 12 }}><span className="grow">{preview}</span></div>}
       <div className="modal-actions">
         <button className="btn primary" disabled={!preview} onClick={async () => {
@@ -234,7 +246,7 @@ export function DefaulterBoard() {
       </Head>
       <Kpis items={buckets.slice(1).map(b => [`${t('ageing')} ${ctx.lang === 'bn' ? b.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]) : b}`,
         ctx.money(data?.aging?.[b] ?? 0)] as [string, string])} />
-      <Tabs tabs={buckets.map(b => [b, b === 'All' ? t('all') : b])} active={bucket} onChange={setBucket} />
+      <Tabs tabs={buckets.map(b => [b, b === 'All' ? t('all') : b === 'Current' ? ctx.opt('Current') : ctx.lang === 'bn' ? bnDigits(b) : b])} active={bucket} onChange={setBucket} />
       {loading ? <Spinner /> : error ? <ErrorBox msg={error} onRetry={load} />
         : shown.length === 0 ? <div className="card"><Empty /></div> : (
           <Table head={[t('students'), t('guardianPhone'), t('batch'), t('due'), t('stage'), t('promiseDate'), t('actions')]}>
@@ -283,7 +295,7 @@ export function DefaulterBoard() {
               <input type="date" className="input" value={follow.promise_date ?? ''}
                 onChange={e => setFollow({ ...follow, promise_date: e.target.value })} /></label>
             <label className="form-field"><span>{t('promisedAmount')} (৳)</span>
-              <input type="number" className="input" min={0} value={follow.promised_amount ?? ''}
+              <input type="text" inputMode="decimal" className="input" value={follow.promised_amount ?? ''}
                 onChange={e => setFollow({ ...follow, promised_amount: e.target.value })} /></label>
             <label className="form-field span2"><span>{t('note')}</span>
               <input className="input" value={follow.notes ?? ''}
@@ -300,12 +312,12 @@ export function DefaulterBoard() {
 
 function AtRisk() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
-  const [minStreak, setMinStreak] = useState(3);
+  const [minStreak, setMinStreak] = useState('3');
   const [data, setData] = useState<Row | null>(null);
   const [loading, setLoading] = useState(false);
   const load = useCallback(async () => {
     setLoading(true);
-    try { setData(await call('academic.absenceStreaks', { minStreak })); }
+    try { setData(await call('academic.absenceStreaks', { minStreak: Math.max(parseNumInput(minStreak) || 3, 1) })); }
     catch (e: any) { app.toast(e.message || t('error'), 'err'); }
     setLoading(false);
   }, [minStreak]); // eslint-disable-line
@@ -322,8 +334,8 @@ function AtRisk() {
     <div>
       <Head title={t('atRisk')} sub={t('copyOnlyNote')}>
         <label className="filter-item"><span>{t('streak')}</span>
-          <input type="number" className="input small" min={1} value={minStreak}
-            onChange={e => setMinStreak(Math.max(Number(e.target.value) || 1, 1))} /></label>
+          <input type="text" inputMode="numeric" className="input small" value={minStreak}
+            onChange={e => setMinStreak(e.target.value)} /></label>
         <button className="btn ghost" onClick={load}><RefreshCw size={15} />{t('refresh')}</button>
       </Head>
       {loading ? <Spinner /> : rows.length === 0 ? <div className="card"><Empty /></div> : (
@@ -353,7 +365,8 @@ function GuardianMeetings() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
   const [form, setForm] = useState<Row>({ date: todayISO(), start_time: '16:00' });
   const [meetingId, setMeetingId] = useState<any>('');
-  const [minutesPer, setMinutesPer] = useState(10);
+  const [minutesPer, setMinutesPer] = useState('10');
+  const [busy, setBusy] = useState(false);
   const [summary, setSummary] = useState<Row | null>(null);
   const loadSummary = useCallback(async () => {
     if (!meetingId) { setSummary(null); return; }
@@ -362,16 +375,22 @@ function GuardianMeetings() {
   }, [meetingId]); // eslint-disable-line
   useEffect(() => { loadSummary(); }, [loadSummary]);
   const create = async () => {
+    if (!String(form.name ?? '').trim() || !form.date || !form.start_time) {
+      app.toast(t('required'), 'err'); return;
+    }
+    setBusy(true);
     try {
       const m = await call('meetings.create', { name: form.name, batch_id: form.batch_id || null,
         date: form.date, start_time: form.start_time, venue: form.venue || null,
         agenda: form.agenda || null, status: 'Scheduled' });
       app.toast(t('saved')); setMeetingId(m.id);
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setBusy(false);
   };
   const generate = async () => {
     try {
-      const res = await call('academic.generateMeetingSlots', { meetingId, minutesPer });
+      const res = await call('academic.generateMeetingSlots',
+        { meetingId, minutesPer: Math.max(parseNumInput(minutesPer) || 10, 1) });
       app.toast(`${t('saved')}: ${ctx.n(res.createdCount)}`); loadSummary();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
@@ -414,7 +433,7 @@ function GuardianMeetings() {
                 onChange={e => setForm({ ...form, agenda: e.target.value })} /></label>
           </div>
           <div className="modal-actions">
-            <button className="btn primary" disabled={!form.name} onClick={create}>
+            <button className="btn primary" disabled={!String(form.name ?? '').trim() || busy} onClick={create}>
               <Plus size={15} />{t('createMeeting')}</button>
           </div>
         </div>
@@ -424,8 +443,8 @@ function GuardianMeetings() {
           <RefPicker entity="meetings" value={meetingId} onChange={setMeetingId}
             placeholder={t('selectMeeting')} allowEmpty={false} /></label>
         <label className="filter-item"><span>{t('minutesPerGuardian')}</span>
-          <input type="number" className="input small" min={1} value={minutesPer}
-            onChange={e => setMinutesPer(Math.max(Number(e.target.value) || 10, 1))} /></label>
+          <input type="text" inputMode="numeric" className="input small" value={minutesPer}
+            onChange={e => setMinutesPer(e.target.value)} /></label>
         <button className="btn primary" disabled={!meetingId || app.readOnly} onClick={generate}>
           {t('generateSlots')}</button>
       </div>
@@ -462,6 +481,8 @@ function GuardianMeetings() {
           </Table>
         </>
       )}
+      <CrudTab entityKey="meetings" />
+      <CrudTab entityKey="meetingSlots" />
     </div>
   );
 }
@@ -502,6 +523,7 @@ export function ProgressReportPage() {
   const load = useCallback(async () => {
     if (mode === 'student' && !studentId) return;
     if (mode === 'batch' && !batchId) return;
+    if (from && to && from > to) { app.toast(t('invalidRange'), 'err'); return; }
     setLoading(true);
     try {
       const res = mode === 'student'
@@ -531,7 +553,7 @@ export function ProgressReportPage() {
             ? L(ctx, 'Print Progress Card', 'অগ্রগতি কার্ড ছাপুন')
             : L(ctx, 'Print Batch Progress', 'ব্যাচ অগ্রগতি ছাপুন')} />
       </Head>
-      <Tabs active={mode} onChange={k => setMode(k as any)} tabs={[
+      <Tabs active={mode} onChange={k => { setMode(k as any); setData(null); }} tabs={[
         ['student', t('students')], ['batch', t('batchProgress')]]} />
       <div className="toolbar card">
         {mode === 'student'
@@ -615,7 +637,7 @@ function SeatPlan() {
   const [examId, setExamId] = useState<any>('');
   const [strategy, setStrategy] = useState('Mixed Batch');
   const [seed, setSeed] = useState('merqo');
-  const [rooms, setRooms] = useState<Row[]>([{ name: 'Room 201', rows: 5, cols: 4 }]);
+  const [rooms, setRooms] = useState<Row[]>([{ name: '', rows: 5, cols: 4 }]);
   const [plan, setPlan] = useState<Row | null>(null);
   const [duty, setDuty] = useState<Row>({ role: 'Invigilator' });
   const [chart, setChart] = useState<Row | null>(null);
@@ -625,9 +647,17 @@ function SeatPlan() {
   }, [examId]);
   useEffect(() => { loadChart(); }, [loadChart]);
   const generate = async () => {
+    const clean = rooms.map((r, i) => ({
+      name: String(r.name ?? '').trim() || `${t('room')} ${ctx.n(i + 1)}`,
+      rows: parseNumInput(r.rows), cols: parseNumInput(r.cols),
+    }));
+    if (!clean.length || clean.some(r => !(r.rows >= 1) || !(r.cols >= 1))) {
+      app.toast(L(ctx, 'Every room needs at least 1 row and 1 column.',
+        'প্রতিটি রুমে কমপক্ষে ১টি সারি ও ১টি কলাম থাকতে হবে।'), 'err');
+      return;
+    }
     try {
-      const res = await call('academic.generateSeatPlan', { examId, strategy, seed,
-        rooms: rooms.map(r => ({ name: r.name, rows: Number(r.rows), cols: Number(r.cols) })) });
+      const res = await call('academic.generateSeatPlan', { examId, strategy, seed, rooms: clean });
       setPlan(res); app.toast(`${t('saved')}: ${ctx.n(res.seated)} / ${ctx.n(res.capacity)}`);
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
@@ -676,18 +706,21 @@ function SeatPlan() {
               <input className="input" value={room.name}
                 onChange={e => setRooms(rooms.map((r, j) => j === i ? { ...r, name: e.target.value } : r))} /></label>
             <label className="form-field"><span>{t('rowsLabel')}</span>
-              <input type="number" className="input" min={1} value={room.rows}
+              <input type="text" inputMode="numeric" className="input" value={room.rows}
                 onChange={e => setRooms(rooms.map((r, j) => j === i ? { ...r, rows: e.target.value } : r))} /></label>
             <label className="form-field"><span>{t('columnsLabel')}</span>
-              <input type="number" className="input" min={1} value={room.cols}
+              <input type="text" inputMode="numeric" className="input" value={room.cols}
                 onChange={e => setRooms(rooms.map((r, j) => j === i ? { ...r, cols: e.target.value } : r))} /></label>
             <label className="form-field"><span>{t('seats')}</span>
-              <input className="input" disabled value={ctx.n(Number(room.rows || 0) * Number(room.cols || 0))} /></label>
+              <input className="input" disabled value={ctx.n((parseNumInput(room.rows) || 0) * (parseNumInput(room.cols) || 0))} /></label>
+            <label className="form-field"><span>{t('delete')}</span>
+              <button type="button" className="btn ghost" disabled={rooms.length <= 1 || app.readOnly}
+                onClick={() => setRooms(rooms.filter((_, j) => j !== i))}>{t('delete')}</button></label>
           </div>
         ))}
         <div className="modal-actions spread">
           <button className="btn ghost" onClick={() =>
-            setRooms([...rooms, { name: `${t('room')} ${rooms.length + 1}`, rows: 5, cols: 4 }])}>
+            setRooms([...rooms, { name: '', rows: 5, cols: 4 }])}>
             <Plus size={15} />{t('room')}</button>
           <button className="btn primary" disabled={!examId || app.readOnly} onClick={generate}>
             {t('generateSeatPlan')}</button>
@@ -743,10 +776,17 @@ function BarcodeEntry() {
   const [result, setResult] = useState<Row | null>(null);
   const [entries, setEntries] = useState<Row[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [studentNames, setStudentNames] = useState<Record<string, string>>({});
+  const [scanBusy, setScanBusy] = useState(false);
   const loadEntries = useCallback(async () => {
     try {
-      const { rows } = await listEntity('examEntries', { page: 1, pageSize: 50 });
+      const { rows } = await listEntity('examEntries', {
+        page: 1, pageSize: 100,
+        ...(examId ? { filters: { exam_id: examId }, exam_id: examId } : {}),
+      });
       setEntries(rows.filter(r => !examId || String(r.exam_id ?? '') === String(examId)));
+      const studs = await fetchRefs('students').catch(() => []);
+      setStudentNames(Object.fromEntries(studs.map(x => [String(x.id), x.name ?? String(x.id)])));
     } catch { setEntries([]); }
   }, [examId]);
   useEffect(() => { loadEntries(); inputRef.current?.focus(); }, [loadEntries]);
@@ -761,7 +801,8 @@ function BarcodeEntry() {
     } catch { /* sound is optional */ }
   };
   const scan = async () => {
-    if (!code.trim()) return;
+    if (!code.trim() || scanBusy) return;
+    setScanBusy(true);
     try {
       const res = await call('academic.scanAdmitEntry',
         { code: code.trim(), examId: examId || undefined });
@@ -769,7 +810,7 @@ function BarcodeEntry() {
       if (res.ok) app.toast(`${t('entered')}: ${res.student?.name ?? ''}`);
       else app.toast(res.message || t('unknownCode'), 'err');
     } catch (e: any) { setResult({ ok: false, message: e.message }); beep(false); }
-    setCode(''); loadEntries(); inputRef.current?.focus();
+    setCode(''); setScanBusy(false); loadEntries(); inputRef.current?.focus();
   };
   return (
     <div>
@@ -782,7 +823,7 @@ function BarcodeEntry() {
             placeholder="ADM-0001" disabled={app.readOnly}
             onChange={e => setCode(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') scan(); }} /></label>
-        <button className="btn primary" disabled={!code.trim() || app.readOnly} onClick={scan}>
+        <button className="btn primary" disabled={!code.trim() || app.readOnly || scanBusy} onClick={scan}>
           <ScanBarcode size={16} />{t('entered')}</button>
       </div>
       {result && (
@@ -797,12 +838,13 @@ function BarcodeEntry() {
           </span>
         </div>
       )}
+      {entries.length === 0 ? <div className="card"><Empty /></div> : (
       <Table head={[t('date'), L(ctx, 'Code', 'কোড'), t('students'), t('status')]}>
         {entries.map(e => (
           <tr key={e.id}><td>{ctx.date(e.date)}</td><td className="strong">{e.code}</td>
-            <td>{e.student_id}</td><td>{badge(e.status, ctx)}</td></tr>
+            <td>{studentNames[String(e.student_id)] ?? e.student_id}</td><td>{badge(e.status, ctx)}</td></tr>
         ))}
-      </Table>
+      </Table>)}
     </div>
   );
 }
@@ -895,6 +937,15 @@ function OmrEntry() {
   }, [testId]); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
   const submit = async () => {
+    const qCount = Number(sheet?.questionCount ?? 0);
+    for (const stu of students) {
+      const a = String(answers[String(stu.id)] ?? '').trim();
+      if (!a) continue;
+      if (!/^[A-Ha-h1-8\-.0\s]+$/.test(a) || (qCount > 0 && a.replace(/\s/g, '').length > qCount)) {
+        app.toast(`${stu.name ?? stu.id}: ${t('answersHint')}`, 'err');
+        return;
+      }
+    }
     const entries = students
       .filter(s => String(answers[String(s.id)] ?? '').trim())
       .map(s => ({ studentId: String(s.id), answers: answers[String(s.id)] }));
@@ -918,7 +969,8 @@ function OmrEntry() {
         <button className="btn primary" disabled={!testId || app.readOnly} onClick={submit}>
           <Save size={15} />{t('submitEntries')}</button>
       </div>
-      {!testId ? <div className="card"><Empty msg={t('selectTest2')} /></div> : (
+      {!testId ? <div className="card"><Empty msg={t('selectTest2')} /></div>
+        : students.length === 0 ? <div className="card"><Empty /></div> : (
         <Table head={[t('students'), L(ctx, 'Bubble Answers', 'বাবল উত্তর')]}>
           {students.map(s => (
             <tr key={s.id}>
@@ -953,19 +1005,24 @@ function ModelTest() {
   const [form, setForm] = useState<Row>({});
   const [last, setLast] = useState<Row | null>(null);
   const [convert, setConvert] = useState<Row>({});
+  const [busy, setBusy] = useState(false);
   const register = async () => {
+    if (busy) return;
+    if (parseNumInput(form.fee || 0) < 0) { app.toast(t('negativeValue'), 'err'); return; }
+    setBusy(true);
     try {
       const res = await call('academic.registerModelTestStudent', {
         examId: form.exam_id, name: form.name, phone: form.phone || undefined,
         guardianPhone: form.guardian_phone || undefined,
         institution: form.institution || undefined, fee: toPaisa(form.fee || 0) });
-      if (Number(form.fee || 0) > 0 && res.student?.id) {
+      if (parseNumInput(form.fee || 0) > 0 && res.student?.id) {
         await call('finance.chargeStudentFee', { student_id: res.student.id,
           category: 'Model Test Fee', amount: toPaisa(form.fee),
           notes: `Open model test ${res.roll}` }).catch((e: any) => app.toast(e.message, 'err'));
       }
       setLast(res); app.toast(`${t('saved')} · ${t('instantRoll')}: ${res.roll}`);
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setBusy(false);
   };
   const doConvert = async () => {
     try {
@@ -996,7 +1053,7 @@ function ModelTest() {
               <input className="input" value={form.institution ?? ''}
                 onChange={e => setForm({ ...form, institution: e.target.value })} /></label>
             <label className="form-field"><span>{L(ctx, 'Fee (৳)', 'ফি (৳)')}</span>
-              <input type="number" className="input" min={0} value={form.fee ?? ''}
+              <input type="text" inputMode="decimal" className="input" value={form.fee ?? ''}
                 onChange={e => setForm({ ...form, fee: e.target.value })} /></label>
           </div>
           {last && <div className="banner ok" style={{ marginTop: 12 }}>
@@ -1004,7 +1061,7 @@ function ModelTest() {
               {last.student?.name} · {t('instantRoll')}: <strong>{last.roll}</strong>
             </span></div>}
           <div className="modal-actions">
-            <button className="btn primary" disabled={!form.exam_id || !form.name} onClick={register}>
+            <button className="btn primary" disabled={!form.exam_id || !String(form.name ?? '').trim() || busy} onClick={register}>
               <Plus size={15} />{t('registerExternal')}</button>
           </div>
         </div>
@@ -1042,6 +1099,7 @@ export function ExamDay() {
         ['analysis', t('chapterAnalysis')], ['omr', t('omrEntry')],
         ['model', L(ctx, 'Open Model Test', 'উন্মুক্ত মডেল টেস্ট')],
         ['duties', L(ctx, 'Duties', 'দায়িত্ব')], ['entries', L(ctx, 'Entries', 'প্রবেশ তালিকা')],
+        ['seatRecords', L(ctx, 'Seat Records', 'আসনের রেকর্ড')],
       ]} />
       {tab === 'seat' && <SeatPlan />}
       {tab === 'barcode' && <BarcodeEntry />}
@@ -1050,6 +1108,8 @@ export function ExamDay() {
       {tab === 'model' && <ModelTest />}
       {tab === 'duties' && <CrudTab entityKey="examDuties" />}
       {tab === 'entries' && <CrudTab entityKey="examEntries" />}
+      {tab === 'seatRecords' && <><CrudTab entityKey="seatPlans" />
+        <CrudTab entityKey="seatAllocations" /></>}
     </div>
   );
 }
@@ -1065,6 +1125,7 @@ function Diary() {
   const [form, setForm] = useState<Row>({ date: todayISO() });
   const load = useCallback(async () => {
     if (!batchId) { setData(null); setCoverage(null); return; }
+    if (from && to && from > to) { app.toast(t('invalidRange'), 'err'); return; }
     try {
       setData(await call('academic.classDiaryWeek', { batchId, from, to }));
       setCoverage(await call('academic.syllabusCoverage', { batchId }));
@@ -1072,6 +1133,13 @@ function Diary() {
   }, [batchId, from, to]); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
   const add = async () => {
+    if (!form.date) { app.toast(`${t('date')}: ${t('required')}`, 'err'); return; }
+    if (!String(form.topic ?? '').trim() && !String(form.homework ?? '').trim()
+      && !String(form.next_topic ?? '').trim()) {
+      app.toast(L(ctx, 'Write the topic taught, homework or next topic first.',
+        'আগে পড়ানো বিষয়, বাড়ির কাজ বা পরের বিষয় লিখুন।'), 'err');
+      return;
+    }
     try {
       const res = await call('academic.upsertClassDiary', { batchId, date: form.date,
         subjectId: form.subject_id || undefined, teacherId: form.teacher_id || undefined,
@@ -1199,9 +1267,11 @@ function Substitution() {
       <Head title={t('substitutionPlanner')} />
       <div className="toolbar card">
         <label className="filter-item"><span>{t('date')}</span>
-          <input type="date" className="input" value={date} onChange={e => setDate(e.target.value)} /></label>
+          <input type="date" className="input" value={date}
+            onChange={e => { setDate(e.target.value); setData(null); }} /></label>
         <label className="filter-item grow"><span>{L(ctx, 'Routine Class', 'রুটিনের ক্লাস')}</span>
-          <RefPicker entity="routines" value={routineId} onChange={setRoutineId} allowEmpty={false} /></label>
+          <RefPicker entity="routines" value={routineId}
+            onChange={v => { setRoutineId(v); setData(null); }} allowEmpty={false} /></label>
         <button className="btn primary" disabled={!routineId} onClick={find}>{t('findSubstitute')}</button>
       </div>
       {data && (
@@ -1265,6 +1335,9 @@ function OnlineLinks() {
         <PrintButton kind="online-class-sheet"
           label={L(ctx, 'Print Class Sheet', 'ক্লাসের তালিকা ছাপুন')} />
       </Head>
+      {(sheet?.classes?.length ?? 0) === 0 && (
+        <div className="card"><Empty msg={L(ctx, 'No online classes scheduled yet.',
+          'এখনো কোনো অনলাইন ক্লাস নির্ধারিত নেই।')} /></div>)}
       {(sheet?.classes?.length ?? 0) > 0 && (
         <Table head={[t('date'), t('time'), t('batch'), t('subject'), t('teacher'), t('platform'), t('actions')]}>
           {sheet?.classes.map((row: Row) => (
@@ -1291,10 +1364,12 @@ export function AcademicHub() {
         ['diary', t('classDiary')], ['sub', t('substitutionPlanner')],
         ['online', t('onlineClasses')], ['remarks', t('teacherRemark')],
         ['notes', L(ctx, 'Student Notes', 'শিক্ষার্থী নোট')],
+        ['subRecords', L(ctx, 'Substitution Records', 'বদলির রেকর্ড')],
       ]} />
       {tab === 'diary' && <Diary />}
       {tab === 'sub' && <Substitution />}
       {tab === 'online' && <OnlineLinks />}
+      {tab === 'subRecords' && <CrudTab entityKey="substitutions" />}
       {tab === 'remarks' && <CrudTab entityKey="reportRemarks" />}
       {tab === 'notes' && <CrudTab entityKey="studentNotes" />}
     </div>
@@ -1312,6 +1387,8 @@ function CapacityBoard() {
   }, []); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
   const promote = async (batchId: any) => {
+    if (!window.confirm(L(ctx, 'Admit the next waiting student into this batch?',
+      'অপেক্ষমাণ তালিকার পরের শিক্ষার্থীকে এই ব্যাচে ভর্তি করবেন?'))) return;
     try {
       const res = await call('academic.promoteWaitlist', { batchId });
       app.toast(res.message || (res.promoted ? `${t('promote')}: ${res.admissionId ?? ''}` : t('saved'))); load();
@@ -1325,25 +1402,40 @@ function CapacityBoard() {
       app.toast(t('saved')); setJoin({}); load();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
+  const batches: Row[] = data?.batches ?? [];
   return (
-    <div>
-      <Head title={t('capacityBoard')}>
+    <div className="pg-stack">
+      <div className="head-actions pg-tab-actions">
+        <button className="btn ghost" onClick={() => app.nav('waitlist')}>
+          {L(ctx, 'Open Batch Waitlist', 'ব্যাচের অপেক্ষমাণ তালিকা খুলুন')}</button>
         <button className="btn ghost" onClick={load}><RefreshCw size={15} />{t('refresh')}</button>
         <PrintButton kind="waitlist"
           label={L(ctx, 'Print Waitlist', 'অপেক্ষমাণ তালিকা ছাপুন')} />
-      </Head>
+      </div>
+      {data && batches.length === 0
+        ? <div className="card"><Empty msg={L(ctx, 'No batches yet — create a batch to see its capacity here.',
+            'এখনো কোনো ব্যাচ নেই — ব্যাচ তৈরি করলে এখানে আসন অবস্থা দেখা যাবে।')} /></div>
+        : (
       <Table head={[t('batch'), t('filled'), t('capacity'), t('seatsFree'), t('waiting'), t('actions')]}>
-        {(data?.batches ?? []).map((b: Row) => (
+        {batches.map((b: Row) => (
           <tr key={b.batchId}>
             <td className="strong">{b.batchName} {b.full && <span className="badge bad">{t('full')}</span>}</td>
             <td>{ctx.n(b.filled)}</td><td>{b.capacity ? ctx.n(b.capacity) : '—'}</td>
             <td>{b.seatsFree === null ? '—' : ctx.n(b.seatsFree)}</td>
             <td>{ctx.n(b.waiting)}{b.offered ? ` (+${ctx.n(b.offered)})` : ''}</td>
-            <td><button className="btn ghost small" disabled={app.readOnly || !b.waiting}
-              onClick={() => promote(b.batchId)}>{t('promote')}</button></td>
+            <td>{!b.waiting
+              ? <span className="muted pg-promote-none">
+                  {L(ctx, 'No one waiting', 'কেউ অপেক্ষমাণ নেই')}</span>
+              : <button className="btn ghost small" disabled={app.readOnly}
+                  title={app.readOnly
+                    ? L(ctx, 'Demo is view-only — promoting is disabled here.',
+                        'ডেমো শুধু দেখার জন্য — এখানে ভর্তি করা যাবে না।')
+                    : L(ctx, 'Admit the next waiting student into this batch.',
+                        'অপেক্ষমাণ তালিকার পরের শিক্ষার্থীকে এই ব্যাচে ভর্তি করুন।')}
+                  onClick={() => promote(b.batchId)}>{t('promote')}</button>}</td>
           </tr>
         ))}
-      </Table>
+      </Table>)}
       {!app.readOnly && (
         <div className="card pad"><div className="card-title">{t('joinWaitlist')}</div>
           <div className="form-grid">
@@ -1362,12 +1454,11 @@ function CapacityBoard() {
           </div>
           <div className="modal-actions">
             <button className="btn primary"
-              disabled={!join.batch_id || (!join.student_id && !join.name)} onClick={doJoin}>
+              disabled={!join.batch_id || (!join.student_id && !String(join.name ?? '').trim())} onClick={doJoin}>
               <Plus size={15} />{t('joinWaitlist')}</button>
           </div>
         </div>
       )}
-      <CrudTab entityKey="waitlist" />
     </div>
   );
 }
@@ -1377,24 +1468,30 @@ function EnquiryFunnel() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState(todayISO());
   const [data, setData] = useState<Row | null>(null);
+  const [error, setError] = useState('');
   const load = useCallback(async () => {
+    if (from && to && from > to) { setError(t('invalidRange')); return; }
+    setError('');
     try { setData(await call('academic.enquiryFunnel', { from: from || undefined, to })); }
-    catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    catch (e: any) { setError(e.message || t('error')); }
   }, [from, to]); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
   const breakdown = (title: string, rows: Row[] | undefined) => (
-    <div><div className="card-title">{title}</div>
+    <div className="pg-breakdown"><div className="card-title">{title}</div>
+      {(rows ?? []).length === 0
+        ? <div className="card"><Empty msg={L(ctx, 'No enquiries in this period yet.',
+            'এই সময়ে এখনো কোনো অনুসন্ধান নেই।')} /></div>
+        : (
       <Table head={[title, t('total'), t('converted'), t('conversion')]}>
         {(rows ?? []).map((r: Row, i: number) => (
           <tr key={i}><td className="strong">{ctx.opt(r.label ?? r.key ?? '—')}</td>
             <td>{ctx.n(r.total)}</td><td>{ctx.n(r.confirmed)}</td>
             <td>{ctx.n(r.conversionPct, 1)}%</td></tr>
         ))}
-      </Table></div>
+      </Table>)}</div>
   );
   return (
-    <div>
-      <Head title={t('enquiryFunnel')} />
+    <div className="pg-stack">
       <div className="toolbar card">
         <label className="filter-item"><span>{t('from')}</span>
           <input type="date" className="input" value={from} onChange={e => setFrom(e.target.value)} /></label>
@@ -1408,8 +1505,10 @@ function EnquiryFunnel() {
             [t('converted'), ctx.n(data.confirmed ?? 0)],
             [t('conversion'), `${ctx.n(data.conversionPct ?? 0, 1)}%`],
             [t('overdueFollowups'), ctx.n(data.overdueFollowups ?? 0)]]} />
-          {breakdown(t('bySource'), data.bySource)}
-          {breakdown(t('byCourse'), data.byCourse)}
+          <div className="pg-funnel-grid">
+            {breakdown(t('bySource'), data.bySource)}
+            {breakdown(t('byCourse'), data.byCourse)}
+          </div>
           {(data.overdue?.length ?? 0) > 0 && (
             <>
               <div className="card-title">{t('overdueFollowups')}</div>
@@ -1424,6 +1523,8 @@ function EnquiryFunnel() {
           )}
         </>
       )}
+      {error ? <ErrorBox msg={error} onRetry={load} />
+        : !data && <div className="card"><Empty msg={t('loading')} /></div>}
     </div>
   );
 }
@@ -1442,6 +1543,8 @@ function AlumniDocs() {
   }, [studentId]); // eslint-disable-line
   useEffect(() => { loadDocs(); }, [loadDocs]);
   const doConvert = async () => {
+    if (!window.confirm(L(ctx, 'Convert this student to alumni?',
+      'এই শিক্ষার্থীকে প্রাক্তন শিক্ষার্থী করবেন?'))) return;
     try {
       await call('academic.convertToAlumni', { studentId: convert.student_id,
         resultAchieved: convert.result || undefined, institutionNow: convert.institution || undefined,
@@ -1517,18 +1620,22 @@ function AlumniDocs() {
           label={L(ctx, 'Print Alumni List', 'প্রাক্তন শিক্ষার্থী তালিকা ছাপুন')} />
       </div>
       <CrudTab entityKey="alumni" />
+      <CrudTab entityKey="studentDocuments" />
     </div>
   );
 }
 
 export function AdmissionInsights() {
   const ctx = useLang(); const { t } = ctx;
-  const [tab, setTab] = useState('capacity');
+  const [tab, setTab] = useState('funnel');
+  const title = tab === 'capacity' ? t('capacityBoard')
+    : tab === 'alumni' ? L(ctx, 'Alumni & Documents', 'প্রাক্তন শিক্ষার্থী ও নথি')
+    : t('enquiryFunnel');
   return (
     <div className="page pg">
-      <Head title={t('enquiryFunnel')} />
+      <Head title={title} />
       <Tabs active={tab} onChange={setTab} tabs={[
-        ['capacity', t('capacityBoard')], ['funnel', t('enquiryFunnel')],
+        ['funnel', t('enquiryFunnel')], ['capacity', t('capacityBoard')],
         ['alumni', L(ctx, 'Alumni & Documents', 'প্রাক্তন শিক্ষার্থী ও নথি')],
       ]} />
       {tab === 'capacity' && <CapacityBoard />}
@@ -1559,25 +1666,44 @@ export function FinancePlans() {
     catch { setRenewals(null); }
   }, []);
   useEffect(() => { loadRenewals(); }, [loadRenewals]);
+  const [busy, setBusy] = useState(false);
   const createPlan = async () => {
+    const count = parseNumInput(form.installment_count);
+    const interval = parseNumInput(form.interval_months);
+    if (!(count >= 1 && count <= 60) || !(interval >= 1) || !form.first_due_date) {
+      app.toast(t('required'), 'err'); return;
+    }
+    if (busy) return;
+    setBusy(true);
     try {
       const res = await call('finance.createInstallmentPlan', {
         student_id: form.student_id, category: form.category,
         total_amount: toPaisa(form.total_amount || 0),
-        installment_count: Number(form.installment_count),
-        interval_months: Number(form.interval_months),
+        installment_count: count,
+        interval_months: interval,
         first_due_date: form.first_due_date });
       app.toast(`${t('saved')}: ${ctx.n(res.invoices?.length ?? 0)} ${t('installments')}`);
       if (res.plan?.id) setPlanId(res.plan.id);
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setBusy(false);
   };
   const cancelPlan = async () => {
+    if (!window.confirm(L(ctx, 'Cancel this installment plan? Unpaid installments will be cancelled.',
+      'এই কিস্তির পরিকল্পনা বাতিল করবেন? অপরিশোধিত কিস্তি বাতিল হয়ে যাবে।'))) return;
     try {
       const res = await call('finance.cancelInstallmentPlan', { plan_id: planId });
       app.toast(res.note || t('saved')); loadProgress();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
   const doAward = async () => {
+    if (!(parseNumInput(award.reference_fee || 0) > 0)) {
+      app.toast(`${t('referenceFee')}: ${t('required')}`, 'err'); return;
+    }
+    if (award.start_date && award.end_date && award.start_date > award.end_date) {
+      app.toast(t('invalidRange'), 'err'); return;
+    }
+    if (busy) return;
+    setBusy(true);
     try {
       await call('finance.awardScholarship', { student_id: award.student_id,
         scholarship_id: award.scholarship_id,
@@ -1585,6 +1711,7 @@ export function FinancePlans() {
         start_date: award.start_date || undefined, end_date: award.end_date || undefined });
       app.toast(t('saved')); loadRenewals();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setBusy(false);
   };
   return (
     <div className="page pg">
@@ -1603,25 +1730,30 @@ export function FinancePlans() {
                   <RefPicker entity="students" value={form.student_id ?? ''}
                     onChange={v => setForm({ ...form, student_id: v })} allowEmpty={false} /></label>
                 <label className="form-field"><span>{t('totalAmount')} (৳)</span>
-                  <input type="number" className="input" min={0} value={form.total_amount ?? ''}
+                  <input type="text" inputMode="decimal" className="input" value={form.total_amount ?? ''}
                     onChange={e => setForm({ ...form, total_amount: e.target.value })} /></label>
                 <label className="form-field"><span>{t('installmentCount')}</span>
-                  <input type="number" className="input" min={1} max={60}
+                  <input type="text" inputMode="numeric" className="input"
                     value={form.installment_count}
                     onChange={e => setForm({ ...form, installment_count: e.target.value })} /></label>
                 <label className="form-field"><span>{t('intervalMonths')}</span>
-                  <input type="number" className="input" min={1} value={form.interval_months}
+                  <input type="text" inputMode="numeric" className="input" value={form.interval_months}
                     onChange={e => setForm({ ...form, interval_months: e.target.value })} /></label>
                 <label className="form-field"><span>{t('firstDue')}</span>
                   <input type="date" className="input" value={form.first_due_date}
                     onChange={e => setForm({ ...form, first_due_date: e.target.value })} /></label>
-                <label className="form-field"><span>{L(ctx, 'Category', 'খাত')}</span>
-                  <input className="input" value={form.category}
-                    onChange={e => setForm({ ...form, category: e.target.value })} /></label>
+                <label className="form-field"><span>{t('category')}</span>
+                  <select className="input" value={form.category}
+                    onChange={e => setForm({ ...form, category: e.target.value })}>
+                    {['Admission Fee', 'Monthly Tuition', 'Course Fee', 'Registration Fee',
+                      'Examination Fee', 'Model Test Fee', 'Practical Fee', 'Training Fee',
+                      'Certificate Fee', 'Special Class Fee', 'Other']
+                      .map(o => <option key={o} value={o}>{ctx.opt(o)}</option>)}
+                  </select></label>
               </div>
               <div className="modal-actions">
                 <button className="btn primary"
-                  disabled={!form.student_id || !Number(form.total_amount)} onClick={createPlan}>
+                  disabled={!form.student_id || !(parseNumInput(form.total_amount) > 0) || busy} onClick={createPlan}>
                   <Plus size={15} />{t('createPlan')}</button>
               </div>
             </div>
@@ -1666,7 +1798,7 @@ export function FinancePlans() {
                   <RefPicker entity="scholarships" value={award.scholarship_id ?? ''}
                     onChange={v => setAward({ ...award, scholarship_id: v })} allowEmpty={false} /></label>
                 <label className="form-field"><span>{t('referenceFee')} (৳)</span>
-                  <input type="number" className="input" min={0} value={award.reference_fee ?? ''}
+                  <input type="text" inputMode="decimal" className="input" value={award.reference_fee ?? ''}
                     onChange={e => setAward({ ...award, reference_fee: e.target.value })} /></label>
                 <label className="form-field"><span>{t('from')}</span>
                   <input type="date" className="input" value={award.start_date ?? ''}
@@ -1677,7 +1809,7 @@ export function FinancePlans() {
               </div>
               <div className="modal-actions">
                 <button className="btn primary"
-                  disabled={!award.student_id || !award.scholarship_id} onClick={doAward}>
+                  disabled={!award.student_id || !award.scholarship_id || busy} onClick={doAward}>
                   <Plus size={15} />{t('awardScholarship')}</button>
               </div>
             </div>
@@ -1714,15 +1846,23 @@ function AssetsStock() {
   const [assets, setAssets] = useState<Row | null>(null);
   const [stock, setStock] = useState<Row | null>(null);
   const [move, setMove] = useState<Row>({ kind: 'Stock In', quantity: 1 });
+  const [loadError, setLoadError] = useState('');
   const load = useCallback(async () => {
-    try { setAssets(await call('academic.assetSummary', {})); } catch { setAssets(null); }
-    try { setStock(await call('academic.stockBalances', {})); } catch { setStock(null); }
-  }, []);
+    setLoadError('');
+    try { setAssets(await call('academic.assetSummary', {})); }
+    catch (e: any) { setAssets(null); setLoadError(e.message || ''); }
+    try { setStock(await call('academic.stockBalances', {})); }
+    catch (e: any) { setStock(null); setLoadError(prev => prev || e.message || ''); }
+  }, []); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
   const record = async () => {
+    const qty = parseNumInput(move.quantity);
+    if (!Number.isFinite(qty) || qty === 0 || (move.kind !== 'Adjustment' && qty < 0)) {
+      app.toast(t('quantity') + ': ' + t('error'), 'err'); return;
+    }
     try {
       await call('academic.recordStockMove', { itemId: move.item_id, kind: move.kind,
-        quantity: Number(move.quantity), reason: move.reason || undefined });
+        quantity: qty, reason: move.reason || undefined });
       app.toast(t('saved')); load();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
   };
@@ -1731,6 +1871,7 @@ function AssetsStock() {
       <Head title={L(ctx, 'Assets & Stock', 'সম্পদ ও মজুদ')}>
         <button className="btn ghost" onClick={load}><RefreshCw size={15} />{t('refresh')}</button>
       </Head>
+      {loadError && <ErrorBox msg={loadError} onRetry={load} />}
       <Kpis items={[[L(ctx, 'Assets', 'সম্পদ'), ctx.n(assets?.total ?? 0)],
         [L(ctx, 'Purchase Cost', 'ক্রয়মূল্য'), ctx.money(assets?.totalPurchaseCost ?? 0)],
         [t('warrantyExpiring'), ctx.n(assets?.warrantyExpiringSoon?.length ?? 0)],
@@ -1755,7 +1896,7 @@ function AssetsStock() {
                   .map(o => <option key={o} value={o}>{ctx.opt(o)}</option>)}
               </select></label>
             <label className="form-field"><span>{t('quantity')}</span>
-              <input type="number" className="input" value={move.quantity}
+              <input type="text" inputMode="decimal" className="input" value={move.quantity}
                 onChange={e => setMove({ ...move, quantity: e.target.value })} /></label>
             <label className="form-field"><span>{t('note')}</span>
               <input className="input" value={move.reason ?? ''}
@@ -1789,26 +1930,33 @@ function TransportHostel() {
     if (!routeId) { setCapacity(null); return; }
     call('academic.transportCapacity', { routeId }).then(setCapacity).catch(() => setCapacity(null));
   }, [routeId]);
-  const doAssign = async () => {
+  const [busy, setBusy] = useState(false);
+  const doAssign = async (): Promise<boolean> => {
+    if (parseNumInput(assign.fee || 0) < 0) { app.toast(t('negativeValue'), 'err'); return false; }
     try {
       const res = await call('academic.assignTransport', { studentId: assign.student_id,
         routeId, pickupPoint: assign.pickup_point || undefined });
       app.toast(res.warning || t('saved'));
       if (routeId) setCapacity(await call('academic.transportCapacity', { routeId }));
-    } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+      return true;
+    } catch (e: any) { app.toast(e.message || t('error'), 'err'); return false; }
   };
   const chargeFee = async (category: string, amount: any, studentId: any) => {
-    if (!studentId || !Number(amount)) return;
+    if (!studentId || !(parseNumInput(amount) > 0)) return;
     await call('finance.chargeStudentFee', { student_id: studentId, category,
       amount: toPaisa(amount) }).catch((e: any) => app.toast(e.message, 'err'));
   };
   const doBed = async () => {
+    if (parseNumInput(bed.fee || 0) < 0) { app.toast(t('negativeValue'), 'err'); return; }
+    if (busy) return;
+    setBusy(true);
     try {
       await call('academic.allocateHostelBed', { studentId: bed.student_id,
         roomId: bed.room_id, bedLabel: bed.bed_label });
       await chargeFee('Hostel Fee', bed.fee, bed.student_id);
       app.toast(t('saved')); loadHostel();
     } catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    setBusy(false);
   };
   return (
     <div>
@@ -1830,7 +1978,7 @@ function TransportHostel() {
             <input className="input" value={assign.pickup_point ?? ''}
               onChange={e => setAssign({ ...assign, pickup_point: e.target.value })} /></label>
           <label className="form-field"><span>{L(ctx, 'Monthly Fee (৳)', 'মাসিক ফি (৳)')}</span>
-            <input type="number" className="input" min={0} value={assign.fee ?? ''}
+            <input type="text" inputMode="decimal" className="input" value={assign.fee ?? ''}
               onChange={e => setAssign({ ...assign, fee: e.target.value })} /></label>
         </div>
         {capacity && (
@@ -1841,9 +1989,15 @@ function TransportHostel() {
         {capacity?.warning && <div className="banner warn"><AlertTriangle size={16} />
           <span className="grow">{capacity.warning}</span></div>}
         <div className="modal-actions">
-          <button className="btn primary" disabled={!routeId || !assign.student_id || app.readOnly}
-            onClick={async () => { await doAssign();
-              await chargeFee('Transport Fee', assign.fee, assign.student_id); }}>
+          <button className="btn primary" disabled={!routeId || !assign.student_id || app.readOnly || busy}
+            onClick={async () => {
+              if (busy) return;
+              setBusy(true);
+              // Charge only when the assignment actually succeeded.
+              if (await doAssign())
+                await chargeFee('Transport Fee', assign.fee, assign.student_id);
+              setBusy(false);
+            }}>
             {t('assignTransport')}</button>
         </div>
       </div>
@@ -1875,12 +2029,12 @@ function TransportHostel() {
                 <input className="input" value={bed.bed_label ?? ''}
                   onChange={e => setBed({ ...bed, bed_label: e.target.value })} /></label>
               <label className="form-field"><span>{L(ctx, 'Monthly Fee (৳)', 'মাসিক ফি (৳)')}</span>
-                <input type="number" className="input" min={0} value={bed.fee ?? ''}
+                <input type="text" inputMode="decimal" className="input" value={bed.fee ?? ''}
                   onChange={e => setBed({ ...bed, fee: e.target.value })} /></label>
             </div>
             <div className="modal-actions">
               <button className="btn primary"
-                disabled={!bed.student_id || !bed.room_id || !bed.bed_label} onClick={doBed}>
+                disabled={!bed.student_id || !bed.room_id || !String(bed.bed_label ?? '').trim() || busy} onClick={doBed}>
                 {t('allocateBed')}</button>
             </div>
           </>
@@ -1896,13 +2050,30 @@ export function DataHealth() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
   const [data, setData] = useState<Row | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const [merge, setMerge] = useState<Row>({});
   const load = useCallback(async () => {
-    setLoading(true);
+    if (app.readOnly) return; // demo surface excludes data health
+    setLoading(true); setError('');
     try { setData(await call('system.dataHealth', {})); }
-    catch (e: any) { app.toast(e.message || t('error'), 'err'); }
+    catch (e: any) { setError(e.message || t('error')); }
     setLoading(false);
   }, []); // eslint-disable-line
+  const CHECK_BN: Record<string, string> = {
+    'duplicate-phones': 'একই মোবাইল নম্বর একাধিক শিক্ষার্থীর',
+    'duplicate-rolls': 'একই রোল একাধিক সক্রিয় শিক্ষার্থীর',
+    'missing-guardian-phone': 'অভিভাবকের মোবাইল নেই এমন শিক্ষার্থী',
+    'orphan-references': 'হারানো শিক্ষার্থী/ব্যাচ/পরীক্ষার দিকে নির্দেশ করা রেকর্ড',
+    'enrollments-in-completed-batches': 'সম্পন্ন ব্যাচে সক্রিয় এনরোলমেন্ট',
+    'invoices-without-enrollment': 'এনরোলমেন্টের সঙ্গে যুক্ত নয় এমন বিল',
+    'book-availability-mismatch': 'লাইব্রেরির উপলব্ধ কপি ইস্যুর সঙ্গে মিলছে না',
+    'batch-over-capacity': 'আসনের বেশি ভর্তি হওয়া ব্যাচ',
+    'routine-conflicts': 'শিক্ষক/রুম/ব্যাচের রুটিন সংঘর্ষ',
+    'stale-enquiries': 'ফলো-আপের তারিখ পেরিয়ে যাওয়া অনুসন্ধান',
+    'negative-stock': 'শূন্যের নিচে মজুত',
+    'expired-waitlist-offers': 'মেয়াদ শেষ অপেক্ষমাণ প্রস্তাব',
+    'backup-age': 'শেষ ব্যাকআপের পর থেকে দিন',
+  };
   useEffect(() => { load(); }, [load]);
   const doMerge = async () => {
     if (!window.confirm(t('mergeConfirm'))) return;
@@ -1920,6 +2091,8 @@ export function DataHealth() {
         <button className="btn ghost" disabled={loading} onClick={load}>
           <RefreshCw size={15} />{loading ? t('loading') : t('runHealthCheck')}</button>
       </Head>
+      {app.readOnly && <div className="card pad"><p className="muted">{t('demoBanner')}</p></div>}
+      {error && <ErrorBox msg={error} onRetry={load} />}
       {loading && !data ? <Spinner /> : data && (
         <>
           <Kpis items={[[t('issues'), ctx.n(data.issueCount ?? 0)],
@@ -1928,7 +2101,7 @@ export function DataHealth() {
               ? '—' : ctx.n(data.backupAgeDays)]]} />
           <Table head={[t('check'), t('issues'), t('status')]}>
             {(data.checks ?? []).map((c: Row) => (
-              <tr key={c.key}><td className="strong">{c.label}
+              <tr key={c.key}><td className="strong">{ctx.lang === 'bn' ? (CHECK_BN[c.key] ?? c.label) : c.label}
                 {(c.items?.length ?? 0) > 0 && (
                   <small className="muted block">
                     {c.items.slice(0, 3).map((item: Row) =>

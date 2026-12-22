@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ClipboardCheck, Save, Timer, Wallet, CalendarRange, BarChart3, Printer,
-  Download, Play, Send, AlertTriangle, Plus,
+  Download, Play, Send, AlertTriangle, Plus, Search, X, FileText,
 } from 'lucide-react';
 import { call, callAny, downloadText, listEntity, rowLabel, toCsv, type Row } from '../api';
-import { useLang, todayISO, toPaisa } from '../i18n';
+import { useLang, todayISO, toPaisa, parseNumInput, bnDigits } from '../i18n';
 import { PAYMENT_METHODS } from '../../shared/entities';
 import { Empty, ErrorBox, RefPicker, Spinner, fetchRefs, useApp, useRefLabels } from '../components/ui';
 import { badgeTone } from '../components/CrudPage';
@@ -18,7 +18,12 @@ async function batchStudents(batchId: any): Promise<Row[]> {
   if (!enr.length) return [];
   const students = await fetchRefs('students');
   const byId = new Map(students.map(s => [String(s.id), s]));
-  return enr.map(e => ({ ...(byId.get(String(e.student_id)) ?? { id: e.student_id, name: `#${e.student_id}` }), roll: e.roll ?? byId.get(String(e.student_id))?.roll, enrollment_id: e.id }));
+  const seen = new Set<string>();
+  return enr.filter(e => {
+    const k = String(e.student_id);
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  }).map(e => ({ ...(byId.get(String(e.student_id)) ?? { id: e.student_id, name: `#${e.student_id}` }), roll: e.roll ?? byId.get(String(e.student_id))?.roll, enrollment_id: e.id }));
 }
 const parseIds = (v: any): any[] => {
   if (Array.isArray(v)) return v;
@@ -63,11 +68,12 @@ export function AttendanceGrid() {
   }, [students, marks]);
 
   const save = async () => {
+    if (!date) { app.toast(`${t('date')}: ${t('required')}`, 'err'); return; }
     const records = students.filter(s => marks[String(s.id)]).map(s => ({
       person_type: 'Student', person_id: String(s.id), personId: String(s.id),
       batch_id: batchId || null, date, status: marks[String(s.id)],
     }));
-    if (!records.length) { app.toast(t('noData'), 'err'); return; }
+    if (!records.length) { app.toast(t('markSomeone'), 'err'); return; }
     setSaving(true);
     try {
       await callAny(['academic.bulkAttendance', 'attendance.bulk'],
@@ -164,9 +170,12 @@ export function MarksEntry() {
   }, [examId]); // eslint-disable-line
   useEffect(() => { load(); }, [load]);
 
-  const totalOf = (e: Row) => PARTS.reduce((s, p) => s + Number(e?.[p] ?? 0), 0);
+  const totalOf = (e: Row) => PARTS.reduce((s, p) => s + (parseNumInput(e?.[p] ?? 0) || 0), 0);
   const ranked = useMemo(() => [...students]
-    .map(s => ({ s, total: totalOf(entries[String(s.id)] ?? {}) }))
+    .map(s => {
+      const e = entries[String(s.id)] ?? {};
+      return { s, total: e.absent ? 0 : totalOf(e) };
+    })
     .sort((a, b) => b.total - a.total), [students, entries]); // eslint-disable-line
   const meritOf = (id: any) => ranked.findIndex(r => String(r.s.id) === String(id)) + 1;
 
@@ -174,16 +183,32 @@ export function MarksEntry() {
     setEntries(prev => ({ ...prev, [String(sid)]: { ...(prev[String(sid)] ?? {}), [key]: v } }));
 
   const save = async () => {
+    for (const stu of students) {
+      const e = entries[String(stu.id)];
+      if (!e || e.absent) continue;
+      for (const part of PARTS) {
+        const v = e[part];
+        if (v === '' || v == null) continue;
+        const n = parseNumInput(v);
+        if (!Number.isFinite(n)) { app.toast(`${stu.name}: ${t(part)}`, 'err'); return; }
+        if (n < 0) { app.toast(`${stu.name}: ${t('negativeValue')}`, 'err'); return; }
+      }
+      const full = Number(exam?.full_marks ?? 0);
+      if (full > 0 && totalOf(e) > full) {
+        app.toast(`${stu.name}: ${t('exceedFullMarks')}`, 'err'); return;
+      }
+    }
     const records = students
       .filter(s => entries[String(s.id)] && (PARTS.some(p => entries[String(s.id)][p] !== '' && entries[String(s.id)][p] != null) || entries[String(s.id)].absent))
       .map(s => {
         const e = entries[String(s.id)];
         return {
           id: e.id, exam_id: examId, student_id: s.id, studentId: s.id,
-          written: Number(e.written ?? 0), mcq: Number(e.mcq ?? 0),
-          practical: Number(e.practical ?? 0), viva: Number(e.viva ?? 0), grace: Number(e.grace ?? 0),
-          correct: e.correct != null && e.correct !== '' ? Number(e.correct) : null,
-          wrong: e.wrong != null && e.wrong !== '' ? Number(e.wrong) : null,
+          written: parseNumInput(e.written ?? 0) || 0, mcq: parseNumInput(e.mcq ?? 0) || 0,
+          practical: parseNumInput(e.practical ?? 0) || 0, viva: parseNumInput(e.viva ?? 0) || 0,
+          grace: parseNumInput(e.grace ?? 0) || 0,
+          correct: e.correct != null && e.correct !== '' ? parseNumInput(e.correct) : null,
+          wrong: e.wrong != null && e.wrong !== '' ? parseNumInput(e.wrong) : null,
           absent: e.absent ? 1 : 0, approved: e.approved ? 1 : 0,
         };
       });
@@ -235,10 +260,10 @@ export function MarksEntry() {
                   const pct = exam?.full_marks ? Math.round((total / Number(exam.full_marks)) * 100) : null;
                   return (
                     <tr key={s.id} className={e.absent ? 'row-muted' : ''}>
-                      <td>{ctx.n(meritOf(s.id))}</td>
+                      <td>{e.absent ? '—' : ctx.n(meritOf(s.id))}</td>
                       <td className="strong">{s.name}{s.roll ? <small className="muted"> · {s.roll}</small> : null}</td>
                       {PARTS.map(p => (
-                        <td key={p}><input type="number" className="input small num" min={0} disabled={app.readOnly || !!e.absent}
+                        <td key={p}><input type="text" inputMode="decimal" className="input small num" disabled={app.readOnly || !!e.absent}
                           value={e[p] ?? ''} onChange={ev => setPart(s.id, p, ev.target.value)} /></td>
                       ))}
                       <td className="strong">{ctx.n(total, Number.isInteger(total) ? 0 : 2)}</td>
@@ -315,12 +340,19 @@ export function McqRunner() {
     setBusy(false);
   }, [attemptId, testId, studentId, answers, questions, test]); // eslint-disable-line
 
+  const deadlineRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!running || secondsLeft === null) return;
-    if (secondsLeft <= 0) { submit(true); return; }
-    const id = setTimeout(() => setSecondsLeft(s => (s === null ? null : s - 1)), 1000);
-    return () => clearTimeout(id);
-  }, [running, secondsLeft, submit]);
+    if (!running) { deadlineRef.current = null; return; }
+    if (deadlineRef.current === null && secondsLeft !== null)
+      deadlineRef.current = Date.now() + secondsLeft * 1000;
+    const id = setInterval(() => {
+      if (deadlineRef.current === null) return;
+      const left = Math.max(0, Math.round((deadlineRef.current - Date.now()) / 1000));
+      setSecondsLeft(left);
+      if (left <= 0) submit(true);
+    }, 500);
+    return () => clearInterval(id);
+  }, [running]); // eslint-disable-line
 
   const start = async () => {
     if (!testId || !studentId) { app.toast(`${t('selectTest')} · ${t('selectStudent')}`, 'err'); return; }
@@ -382,7 +414,7 @@ export function McqRunner() {
               <RefPicker entity="students" value={studentId} onChange={setStudentId} placeholder={t('selectStudent')} allowEmpty={false} /></label>
           </div>
           <div className="modal-actions">
-            <button className="btn primary" disabled={busy} onClick={start}><Play size={15} />{t('startTest')}</button>
+            <button className="btn primary" disabled={busy || app.readOnly} onClick={start}><Play size={15} />{t('startTest')}</button>
           </div>
         </div>
       )}
@@ -394,7 +426,7 @@ export function McqRunner() {
               {q.marks ? ` · ${ctx.n(q.marks)}` : ''}</p>
             <h3 className="mcq-question">{q.question}</h3>
             <div className="mcq-options">
-              {(options.length ? options : ['True', 'False']).map((o, i) => (
+              {(options.length ? options : [ctx.opt('True'), ctx.opt('False')]).map((o, i) => (
                 <label key={i} className={`mcq-option ${answers[String(q.id)] === String(i) ? 'sel' : ''}`}>
                   <input type="radio" name={`q-${q.id}`} checked={answers[String(q.id)] === String(i)}
                     onChange={() => setAnswers({ ...answers, [String(q.id)]: String(i) })} />
@@ -499,6 +531,7 @@ export function FeeCollection() {
   const collect = async () => {
     const paisa = toPaisa(amount);
     if (!studentId || paisa <= 0) { app.toast(`${t('selectStudent')} · ${t('amount')}`, 'err'); return; }
+    if (!date) { app.toast(`${t('date')}: ${t('required')}`, 'err'); return; }
     setBusy(true);
     const payload = {
       student_id: studentId, studentId, amount: paisa, method,
@@ -531,6 +564,8 @@ export function FeeCollection() {
   };
 
   const generate = async () => {
+    if (!/^\d{4}-\d{2}$/.test(period)) { app.toast(`${t('period')}: ${t('required')}`, 'err'); return; }
+    if (!window.confirm(t('confirmGenerate'))) return;
     setBusy(true);
     try {
       const res: any = await callAny(['finance.generateMonthlyInvoices', 'finance.generateInvoices'], { period });
@@ -552,7 +587,7 @@ export function FeeCollection() {
           <tr key={inv.id} className={inv.due_date && inv.due_date < todayISO() && dueOf(inv) > 0 ? 'row-overdue' : ''}>
             <td className="strong">{inv.invoice_no ?? `#${inv.id}`}</td>
             {showStudent && <td>{inv.student_name ?? studentLabels.students?.[String(inv.student_id)] ?? `#${inv.student_id}`}</td>}
-            <td>{ctx.opt(inv.category)}</td><td>{inv.period ?? '—'}</td>
+            <td>{ctx.opt(inv.category)}</td><td>{inv.period ? (ctx.lang === 'bn' ? bnDigits(String(inv.period)) : inv.period) : '—'}</td>
             <td>{ctx.money(inv.amount)}</td><td>{ctx.money(inv.paid)}</td>
             <td className="strong">{ctx.money(inv.due !== undefined ? inv.due : dueOf(inv))}</td>
             <td>{ctx.date(inv.due_date)}</td>
@@ -587,7 +622,7 @@ export function FeeCollection() {
               <label className="form-field span2"><span>{t('students')}</span>
                 <RefPicker entity="students" value={studentId} onChange={setStudentId} placeholder={t('selectStudent')} allowEmpty={false} /></label>
               <label className="form-field"><span>{t('amount')} (৳)</span>
-                <input type="number" className="input" min={0} step="0.01" value={amount}
+                <input type="text" inputMode="decimal" className="input" value={amount}
                   onChange={e => setAmount(e.target.value)} placeholder={totalDue ? String(totalDue / 100) : ''} /></label>
               <label className="form-field"><span>{t('method')}</span>
                 <select className="input" value={method} onChange={e => setMethod(e.target.value)}>
@@ -673,7 +708,10 @@ export function RoutineGrid() {
         <p className="muted">{conflicts.size > 0
           ? `${t('routineConflict')}: ${ctx.n(conflicts.size)}` : `${t('total')}: ${ctx.n(filtered.length)}`}</p></div>
         <div className="head-actions">
-          <button className="btn ghost" onClick={() => app.nav('printStudio')}><Printer size={15} />{t('print')}</button>
+          <button className="btn ghost" onClick={() => {
+            try { sessionStorage.setItem('merqo-cm.printDoc', 'class-routine'); } catch { /* ignore */ }
+            app.nav('printStudio');
+          }}><Printer size={15} />{t('print')}</button>
           {!app.readOnly && <button className="btn primary" onClick={() => app.nav('routines')}><Plus size={15} />{t('add')}</button>}
         </div>
       </div>
@@ -734,6 +772,7 @@ export function Reports() {
   const [error, setError] = useState('');
 
   const run = useCallback(async () => {
+    if (from && to && from > to) { setError(t('invalidRange')); return; }
     setLoading(true); setError('');
     try {
       const res = await callAny(['reports.run'], { name: type, report: type, type, from, to })
@@ -764,6 +803,22 @@ export function Reports() {
   };
   if (result) walk(result, type, 0);
 
+  const LABEL_KEYS: Record<string, string> = {
+    collected: 'collected', billed: 'billed', due: 'due', expenses: 'expenses',
+    income: 'income', net: 'net', total: 'total', students: 'students',
+    teachers: 'teachers', batches: 'batches', courses: 'courses', amount: 'amount',
+    paid: 'paid', balance: 'balance', status: 'status', date: 'date', name: 'students',
+    category: 'category', period: 'period',
+    present: 'present', absent: 'absent', late: 'late', attendance: 'attendanceReport',
+    payroll: 'payrollReport', profit: 'profitLoss', loss: 'profitLoss',
+    advance: 'advance', discount: 'discount', fine: 'fine', salary: 'payrollReport',
+  };
+  const labelOf = (k: string) => {
+    const key = k.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+    const last = key.split('_').pop() ?? key;
+    const tk = LABEL_KEYS[key] ?? LABEL_KEYS[last];
+    return tk ? t(tk as any) : k.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ');
+  };
   const fmtScalar = (k: string, v: any) =>
     /amount|collected|billed|due|expense|income|balance|paid|salary|revenue|profit|loss|cash|receivable|advance|total.*(taka|money)/i.test(k) && Number(v) >= 100
       ? ctx.money(v)
@@ -791,7 +846,7 @@ export function Reports() {
       <div className="page-head"><div><h2>{t('reports')}</h2>
         <p className="muted">{ctx.date(from)} — {ctx.date(to)}</p></div>
         <div className="head-actions">
-          <button className="btn ghost" onClick={exportAll}><Download size={15} />{t('exportCsv')}</button>
+          <button className="btn ghost" disabled={!result} onClick={exportAll}><Download size={15} />{t('exportCsv')}</button>
           <button className="btn ghost" onClick={() => window.print()}><Printer size={15} />{t('print')}</button>
         </div>
       </div>
@@ -813,7 +868,7 @@ export function Reports() {
           {scalars.length > 0 && (
             <div className="stat-grid small">
               {scalars.slice(0, 16).map(([k, v], i) => (
-                <div key={i} className="kpi-card"><small>{k.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</small>
+                <div key={i} className="kpi-card"><small>{labelOf(k)}</small>
                   <strong>{fmtScalar(k, v)}</strong></div>
               ))}
             </div>
@@ -822,15 +877,17 @@ export function Reports() {
             const keys = Object.keys(tb.rows[0]).filter(k => !/id$/.test(k) || k === 'id').slice(0, 9);
             return (
               <div key={ti} className="card table-card">
-                <div className="card-title">{tb.title.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}
-                  <span className="muted">{ctx.n(tb.rows.length)}</span></div>
+                <div className="card-title">{labelOf(tb.title)}
+                  <span className="muted">{ctx.n(Math.min(tb.rows.length, 200))} / {ctx.n(tb.rows.length)}</span></div>
                 <div className="table-scroll"><table className="table">
-                  <thead><tr>{keys.map(k => <th key={k}>{k.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}</th>)}</tr></thead>
+                  <thead><tr>{keys.map(k => <th key={k}>{labelOf(k)}</th>)}</tr></thead>
                   <tbody>
                     {tb.rows.slice(0, 200).map((r, i) => (
                       <tr key={i}>{keys.map(k => (
                         <td key={k}>{typeof r[k] === 'number' ? fmtScalar(k, r[k])
-                          : /date/.test(k) ? ctx.date(r[k]) : String(r[k] ?? '—')}</td>
+                          : /date/.test(k) ? ctx.date(r[k])
+                          : /status|stage|category|method|kind|type/.test(k) ? ctx.opt(r[k])
+                          : String(r[k] ?? '—')}</td>
                       ))}</tr>
                     ))}
                   </tbody>
@@ -881,6 +938,19 @@ const PRINT_DOCS: { type: string; en: string; bn: string; entity?: string; secon
   { type: 'hostel-occupancy', en: 'Hostel Occupancy', bn: 'হোস্টেল আসন অবস্থা' },
   { type: 'transport-route', en: 'Transport Route List', bn: 'পরিবহন রুট তালিকা', entity: 'transportRoutes' },
 ];
+// All 32 A4 documents grouped for the picker (no ID cards, no thermal).
+const PRINT_GROUPS: { en: string; bn: string; types: string[] }[] = [
+  { en: 'Admission & Fees', bn: 'ভর্তি ও ফি', types: ['admission-form', 'admission-receipt',
+    'payment-receipt', 'fee-invoice', 'due-statement', 'defaulter-list', 'scholarship-letter'] },
+  { en: 'Class & Routine', bn: 'ক্লাস ও রুটিন', types: ['attendance-sheet', 'class-routine',
+    'class-diary', 'online-class-sheet', 'waitlist'] },
+  { en: 'Examinations', bn: 'পরীক্ষা', types: ['exam-routine', 'question-paper', 'answer-sheet',
+    'answer-key', 'admit-card', 'seat-plan', 'duty-chart', 'item-analysis', 'omr-sheet'] },
+  { en: 'Results & Progress', bn: 'ফলাফল ও অগ্রগতি', types: ['marksheet', 'merit-list',
+    'progress-card', 'batch-progress'] },
+  { en: 'People & Operations', bn: 'জনবল ও পরিচালনা', types: ['salary-slip', 'certificate',
+    'meeting-schedule', 'meeting-slip', 'alumni-list', 'hostel-occupancy', 'transport-route'] },
+];
 const PRINT_ID_PARAM: Record<string, string> = {
   students: 'studentId', enrollments: 'enrollmentId', payments: 'paymentId',
   invoices: 'invoiceId', batches: 'batchId', exams: 'examId', papers: 'paperId',
@@ -890,17 +960,38 @@ const PRINT_ID_PARAM: Record<string, string> = {
 };
 export function PrintStudio() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
-  const [docType, setDocType] = useState(PRINT_DOCS[2].type);
+  const [docType, setDocType] = useState(() => {
+    try {
+      const preset = sessionStorage.getItem('merqo-cm.printDoc');
+      sessionStorage.removeItem('merqo-cm.printDoc');
+      if (preset && PRINT_DOCS.some(d => d.type === preset)) return preset;
+    } catch { /* ignore */ }
+    return PRINT_DOCS[2].type;
+  });
   const [recordId, setRecordId] = useState<any>('');
   const [secondId, setSecondId] = useState<any>('');
   const [printDate, setPrintDate] = useState(todayISO());
   const [html, setHtml] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
   const frameRef = useRef<HTMLIFrameElement>(null);
   const doc = PRINT_DOCS.find(d => d.type === docType)!;
+  const bn = ctx.lang === 'bn';
+  const q = query.trim().toLowerCase();
+  const groups = PRINT_GROUPS.map(g => ({
+    ...g,
+    docs: g.types.map(tp => PRINT_DOCS.find(d => d.type === tp)!)
+      .filter(d => !q || d.en.toLowerCase().includes(q) || d.bn.includes(query.trim())
+        || d.type.includes(q)),
+  })).filter(g => g.docs.length);
+  const shown = groups.reduce((s, g) => s + g.docs.length, 0);
 
   const generate = async () => {
+    if (doc.entity && !recordId) { setError(t('selectRecord')); return; }
+    if ((docType === 'admit-card' || docType === 'marksheet') && !secondId) {
+      setError(t('selectExam')); return;
+    }
     setBusy(true); setError(''); setHtml('');
     try {
       const params: Row = { kind: docType, type: docType, lang: ctx.lang, date: printDate };
@@ -928,45 +1019,126 @@ export function PrintStudio() {
     <div className="page pg">
       <div className="page-head"><div><h2>{t('printStudio')}</h2>
         <p className="muted">{t('printHint')}</p></div>
-        <div className="head-actions">
-          <button className="btn primary" disabled={!html} onClick={printFrame}>
-            <Printer size={15} />{t('print')}</button>
-        </div>
       </div>
       <div className="print-layout">
-        <section className="card pad print-picker">
-          <div className="doc-grid">
-            {PRINT_DOCS.map(d => (
-              <button key={d.type} className={`doc-btn ${docType === d.type ? 'sel' : ''}`}
-                onClick={() => { setDocType(d.type); setRecordId(''); setSecondId(''); setHtml(''); }}>
-                <Printer size={16} />{ctx.lang === 'bn' ? d.bn : d.en}
-              </button>
-            ))}
+        {/* Left: search pinned at top, grouped documents scroll internally,
+            selected-document controls pinned at the bottom — nothing stranded. */}
+        <section className="card pad print-picker"
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 480,
+            maxHeight: 'calc(100dvh - 175px)' }}>
+          <div className="search-box" style={{ flex: 'none', maxWidth: 'none', width: '100%' }}>
+            <Search size={16} />
+            <input className="input" value={query} onChange={e => setQuery(e.target.value)}
+              placeholder={bn ? 'নথি খুঁজুন…' : 'Search documents…'}
+              aria-label={bn ? 'নথি খুঁজুন' : 'Search documents'}
+              style={query ? { paddingRight: 38 } : undefined} />
+            {query && (
+              <button type="button" aria-label={t('clear')} onClick={() => setQuery('')}
+                style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
+                  display: 'grid', placeItems: 'center', width: 26, height: 26, borderRadius: 99,
+                  color: 'var(--pg-muted, #64748b)' }}>
+                <X size={15} /></button>
+            )}
           </div>
-          {doc.entity && (
-            <label className="form-field"><span>{doc.entity === 'students' ? t('students')
-              : doc.entity === 'exams' ? t('exam') : doc.entity === 'batches' ? t('batch')
-              : (ctx.lang === 'bn' ? doc.bn : doc.en)}</span>
-              <RefPicker entity={doc.entity} value={recordId} onChange={setRecordId} /></label>
-          )}
-          {doc.second && (
-            <label className="form-field"><span>{doc.second === 'exams' ? t('exam') : t('admission')}</span>
-              <RefPicker entity={doc.second} value={secondId} onChange={setSecondId} /></label>
-          )}
-          {['attendance-sheet', 'defaulter-list', 'class-diary',
-            'online-class-sheet'].includes(docType) && (
-            <label className="form-field"><span>{t('date')}</span>
-              <input type="date" className="input" value={printDate}
-                onChange={e => setPrintDate(e.target.value)} /></label>
-          )}
-          <button className="btn primary block" disabled={busy} onClick={generate}>
-            {busy ? t('loading') : t('generate')}</button>
-          {error && <p className="form-error">{error}</p>}
+          <p className="muted" style={{ margin: 0, fontSize: 12.5, flex: 'none' }}>
+            {bn ? `${ctx.n(shown)}টি নথি · সব এ-ফোর (A4)` : `${ctx.n(shown)} documents · all A4`}
+          </p>
+          <div style={{ overflowY: 'auto', flex: '1 1 auto', minHeight: 120,
+            display: 'flex', flexDirection: 'column', gap: 16, paddingRight: 4 }}>
+            {groups.map(g => (
+              <div key={g.en}>
+                <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: '.07em',
+                  textTransform: 'uppercase', color: 'var(--pg-muted, #64748b)', marginBottom: 8 }}>
+                  {bn ? g.bn : g.en}
+                </div>
+                <div className="doc-grid" style={{ gridAutoRows: '1fr' }}>
+                  {g.docs.map(d => (
+                    <button key={d.type} title={bn ? d.bn : d.en}
+                      className={`doc-btn ${docType === d.type ? 'sel' : ''}`}
+                      aria-pressed={docType === d.type}
+                      onClick={() => { setDocType(d.type); setRecordId(''); setSecondId('');
+                        setHtml(''); setError(''); }}>
+                      <FileText size={16} />
+                      <span style={{ flex: 1, minWidth: 0, lineHeight: 1.3,
+                        overflowWrap: 'break-word' }}>{bn ? d.bn : d.en}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {shown === 0 && <Empty msg={t('searchNoResult')} />}
+          </div>
+          {/* Selected document controls — always visible under the list. */}
+          <div style={{ flex: 'none', borderTop: '1px solid var(--pg-border, #e2e8f0)',
+            paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <Printer size={16} style={{ flex: 'none' }} />
+              <strong style={{ flex: 1, minWidth: 0, overflowWrap: 'break-word' }}>
+                {bn ? doc.bn : doc.en}</strong>
+              <span className="badge info" style={{ flex: 'none' }}>A4</span>
+            </div>
+            {doc.entity && (
+              <label className="form-field"><span>{doc.entity === 'students' ? t('students')
+                : doc.entity === 'exams' ? t('exam') : doc.entity === 'batches' ? t('batch')
+                : (bn ? doc.bn : doc.en)}</span>
+                <RefPicker entity={doc.entity} value={recordId} onChange={setRecordId} /></label>
+            )}
+            {doc.second && (
+              <label className="form-field"><span>{doc.second === 'exams' ? t('exam') : t('admission')}</span>
+                <RefPicker entity={doc.second} value={secondId} onChange={setSecondId} /></label>
+            )}
+            {['attendance-sheet', 'defaulter-list', 'class-diary',
+              'online-class-sheet'].includes(docType) && (
+              <label className="form-field"><span>{t('date')}</span>
+                <input type="date" className="input" value={printDate}
+                  onChange={e => setPrintDate(e.target.value)} /></label>
+            )}
+            <button className="btn primary block" disabled={busy} onClick={generate}>
+              {busy ? t('loading') : t('generate')}</button>
+            {error && <p className="form-error" style={{ margin: 0 }}>{error}</p>}
+          </div>
         </section>
-        <section className="card print-preview">
+        {/* Right: preview with header + print action; tinted pane with a
+            sheet-shaped empty state instead of a blank white void. */}
+        <section className="card print-preview"
+          style={{ flexDirection: 'column', minHeight: 480, maxHeight: 'calc(100dvh - 175px)',
+            background: 'var(--pg-soft, #f6f8f7)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none',
+            padding: '12px 16px', borderBottom: '1px solid var(--pg-border, #e2e8f0)',
+            background: '#fff', minWidth: 0 }}>
+            <FileText size={16} style={{ flex: 'none' }} />
+            <strong style={{ flex: 1, minWidth: 0, overflow: 'hidden',
+              textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {t('preview')} — {bn ? doc.bn : doc.en}</strong>
+            <span className="badge info" style={{ flex: 'none' }}>A4</span>
+            <button className="btn primary" disabled={!html} onClick={printFrame}
+              style={{ flex: 'none' }}>
+              <Printer size={15} />{t('print')}</button>
+          </div>
           {html
-            ? <iframe ref={frameRef} title={t('preview')} srcDoc={html} className="print-frame" />
-            : <Empty msg={t('printHint')} />}
+            ? <iframe ref={frameRef} title={t('preview')} srcDoc={html} className="print-frame"
+                style={{ flex: 1, minHeight: 0 }} />
+            : (
+              <div style={{ flex: 1, minHeight: 0, display: 'grid', placeItems: 'center',
+                padding: 24, overflowY: 'auto' }}>
+                <div className="empty-state" style={{ width: 'min(440px, 100%)',
+                  border: '1.5px dashed var(--pg-border, #cbd5e1)', borderRadius: 18,
+                  background: '#fff', padding: '36px 28px' }}>
+                  <div className="empty-ic"><Printer size={28} /></div>
+                  <p className="empty-title">
+                    {bn ? 'এ-ফোর প্রিভিউ এখানে দেখা যাবে' : 'Your A4 preview will appear here'}</p>
+                  <p className="empty-msg">{busy ? t('loading') : t('printHint')}</p>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'center',
+                    flexWrap: 'wrap', marginTop: 18 }}>
+                    {(bn ? ['নথি বাছুন', 'রেকর্ড বাছুন', 'তৈরি করুন']
+                      : ['Choose a document', 'Pick a record', 'Generate']).map((step, i) => (
+                      <span key={step} className="badge" style={{ padding: '5px 11px' }}>
+                        {ctx.n(i + 1)}. {step}</span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
         </section>
       </div>
     </div>
