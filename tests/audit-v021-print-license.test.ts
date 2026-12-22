@@ -12,6 +12,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execSync } from 'node:child_process';
 import {
   PRINT_KINDS, renderPrintDocument, amountInWords, formatMoneyPaisa,
   merqoMarkSvg,
@@ -70,6 +71,8 @@ describe('print: logo identity, indigo accent, A4-only', () => {
   });
 
   it('builder configs all ship the same EXE icon', () => {
+    // icon.ico is generated (binary, not committed); dist scripts run `npm run icon` first.
+    if (!fs.existsSync(path.join(ROOT, 'build/icon.ico'))) execSync('node scripts/make-icon.mjs', { cwd: ROOT });
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     const demo = JSON.parse(fs.readFileSync(path.join(ROOT, 'electron-builder.demo.json'), 'utf8'));
     const lic = JSON.parse(fs.readFileSync(path.join(ROOT, 'electron-builder.license.json'), 'utf8'));
