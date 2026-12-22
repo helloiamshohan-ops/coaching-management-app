@@ -35,7 +35,7 @@
   --focus-ring: 0 0 0 3px rgba(232, 179, 60, 0.4);
   /* Spacing scale (v0.2.1): every gap/padding below maps to these. */
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 20px; --space-6: 24px;
-  --page-pad: clamp(16px, 1.8vw, 24px); --section-gap: var(--space-4); --card-pad: var(--space-4);
+  --page-pad: clamp(20px, 2.2vw, 32px); --section-gap: var(--space-4); --card-pad: var(--space-4);
   --control-h: 38px; --btn-h: 36px; --list-row-h: 56px;
   --scroll-thumb: linear-gradient(180deg, var(--emerald-600), var(--gold-600));
   --font: "Source Serif 4", "Hind Siliguri", Georgia, "Times New Roman", serif;
@@ -1317,7 +1317,7 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { box-sh
   .topbar-licensed-badge { display: none; }
   .user-chip .u-text { display: none; }
   .user-chip { padding: 4px; }
-  .content { padding: 18px; }
+  .content { padding: 20px 24px; }
 }
 @media (max-width: 1280px) {
   .sidebar { width: 224px; flex-basis: 224px; padding: 18px 12px 14px; }
@@ -1333,7 +1333,7 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { box-sh
   .brand b { font-size: 17px; }
   .nav button { font-size: 13px; gap: 8px; padding: 7px 8px; }
   .top-context { display: none; }
-  .content { padding: 16px; }
+  .content { padding: 18px 20px; }
   .kpis { grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
 }
 @media (max-width: 1024px) {
@@ -2036,7 +2036,7 @@ html[data-lang="bn"] .finance-mini strong {
   .side-collapse-btn { width: 44px; height: 44px; margin-top: 0;
     justify-content: center; padding: 0; border-radius: 14px; }
   .merqo-foot { justify-content: center; padding-inline: 0; width: 100%; }
-  .content { padding: 16px; }
+  .content { padding: 18px 20px; }
   .top-context { display: none; }
 }
 @media (max-width: 760px) {
