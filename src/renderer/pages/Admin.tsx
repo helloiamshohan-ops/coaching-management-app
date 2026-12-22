@@ -8,6 +8,7 @@ import { useLang, bnDigits } from '../i18n';
 import { MODULES } from '../../shared/entities';
 import { Empty, ErrorBox, FieldInput, Modal, RefPicker, Spinner, useApp, entityByKey } from '../components/ui';
 import { MerqoLockup, BusinessLogo } from '../components/brand';
+import './pages.css';
 
 type Tab = 'general' | 'modules' | 'users' | 'backup' | 'lan' | 'about';
 const ACTIONS = ['view', 'create', 'edit', 'delete', 'print', 'export', 'approve', 'manage'];
@@ -24,7 +25,7 @@ export default function Admin({ initialTab = 'general' }: { initialTab?: Tab } =
     ['about', t('about'), <Info size={16} />],
   ];
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('settings')}</h2>
         <p className="muted">{app.institute?.name ?? t('appName')}</p></div></div>
       <div className="range-bar wrap">
@@ -536,7 +537,7 @@ function About() {
         <div><dt>{t('owner')}</dt><dd>Shohan Khan</dd></div>
         <div><dt>{t('developer')}</dt><dd>Shohan Khan · helloiamshohan@gmail.com</dd></div>
         <div><dt>{t('contact')}</dt><dd>merqoonline@gmail.com</dd></div>
-        <div><dt>{t('version')}</dt><dd>{ctx.lang === 'bn' ? bnDigits(String(app.status?.version ?? '0.1.0')) : (app.status?.version ?? '0.1.0')}</dd></div>
+        <div><dt>{t('version')}</dt><dd>{ctx.lang === 'bn' ? bnDigits(String(app.status?.version ?? '0.2.0')) : (app.status?.version ?? '0.2.0')}</dd></div>
         <div><dt>{t('license')}</dt><dd>{app.status?.licensed
           ? `${lic.type === 'lifetime' || !lic.expiresAt ? t('lifetime') : `${t('expires')}: ${ctx.date(lic.expiresAt)}`}`
           : t('notLicensed')}</dd></div>

@@ -8,6 +8,8 @@ import { useLang, todayISO, toPaisa } from '../i18n';
 import { PAYMENT_METHODS } from '../../shared/entities';
 import { Empty, ErrorBox, RefPicker, Spinner, fetchRefs, useApp, useRefLabels } from '../components/ui';
 import { badgeTone } from '../components/CrudPage';
+import { DefaulterBoard } from './GapPages';
+import './pages.css';
 
 async function batchStudents(batchId: any): Promise<Row[]> {
   if (!batchId) return (await listEntity('students', { page: 1, pageSize: 500, filters: { status: 'Active' }, status: 'Active' })).rows;
@@ -87,7 +89,7 @@ export function AttendanceGrid() {
   };
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('attendanceGrid')}</h2>
         <p className="muted">{STATUSES.map(s => `${ctx.opt(s)} ${ctx.n(counts[s] ?? 0)}`).join(' · ')}</p></div>
         <div className="head-actions">
@@ -205,7 +207,7 @@ export function MarksEntry() {
   };
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('marksEntry')}</h2>
         <p className="muted">{exam ? `${exam.name} · ${ctx.date(exam.date)} · ${t('obtained')} / ${ctx.n(exam.full_marks ?? 0)}` : t('selectExam')}</p></div>
         <div className="head-actions">
@@ -364,7 +366,7 @@ export function McqRunner() {
     `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`;
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('mcqRunner')}</h2>
         <p className="muted">{test?.negative_mark ? `${t('negativeMarking')}: ${ctx.n(test.negative_mark, 2)}` : t('tagline')}</p></div>
         {running && <div className={`timer ${secondsLeft !== null && secondsLeft < 120 ? 'danger' : ''}`}>
@@ -446,7 +448,7 @@ export function FeeCollection() {
   const [studentId, setStudentId] = useState<any>('');
   const [invoices, setInvoices] = useState<Row[]>([]);
   const [dueRows, setDueRows] = useState<Row[]>([]);
-  const [tab, setTab] = useState<'collect' | 'dues'>('collect');
+  const [tab, setTab] = useState<'collect' | 'dues' | 'defaulter'>('collect');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState(PAYMENT_METHODS[0]);
   const [accountId, setAccountId] = useState<any>('');
@@ -562,7 +564,7 @@ export function FeeCollection() {
   );
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('feeCollection')}</h2>
         <p className="muted">{t('due')}: {ctx.money(tab === 'dues'
           ? dueRows.reduce((s, i) => s + (i.due !== undefined ? Number(i.due) : dueOf(i)), 0) : totalDue)}</p></div>
@@ -575,9 +577,10 @@ export function FeeCollection() {
       <div className="range-bar">
         <button className={`chip ${tab === 'collect' ? 'sel' : ''}`} onClick={() => setTab('collect')}>{t('collectFee')}</button>
         <button className={`chip ${tab === 'dues' ? 'sel' : ''}`} onClick={() => setTab('dues')}>{t('dueList')}</button>
+        <button className={`chip ${tab === 'defaulter' ? 'sel' : ''}`} onClick={() => setTab('defaulter')}>{t('defaulterBoard')}</button>
       </div>
 
-      {tab === 'collect' ? (
+      {tab === 'defaulter' ? <DefaulterBoard /> : tab === 'collect' ? (
         <>
           <div className="card pad">
             <div className="form-grid">
@@ -665,7 +668,7 @@ export function RoutineGrid() {
   }, [filtered]);
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('routineGrid')}</h2>
         <p className="muted">{conflicts.size > 0
           ? `${t('routineConflict')}: ${ctx.n(conflicts.size)}` : `${t('total')}: ${ctx.n(filtered.length)}`}</p></div>
@@ -718,6 +721,8 @@ const REPORT_TYPES: [string, string][] = [
   ['trialBalance', 'trialBalance'], ['cashflow', 'cashFlow'],
   ['financeSummary', 'financeSummary'], ['payrollList', 'payrollReport'],
   ['collectionEfficiency', 'performance'], ['courseProfitability', 'courses'],
+  ['enquiry-funnel', 'enquiryFunnel'], ['defaulter-ageing', 'defaulterBoard'],
+  ['absence-streaks', 'atRisk'], ['syllabus-coverage', 'syllabusCoverage'],
 ];
 export function Reports() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
@@ -782,7 +787,7 @@ export function Reports() {
   };
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('reports')}</h2>
         <p className="muted">{ctx.date(from)} — {ctx.date(to)}</p></div>
         <div className="head-actions">
@@ -859,11 +864,29 @@ const PRINT_DOCS: { type: string; en: string; bn: string; entity?: string; secon
   { type: 'merit-list', en: 'Merit List', bn: 'মেধাতালিকা', entity: 'exams' },
   { type: 'salary-slip', en: 'Salary Slip', bn: 'বেতনের স্লিপ', entity: 'payroll' },
   { type: 'certificate', en: 'Certificate', bn: 'সার্টিফিকেট', entity: 'certificates' },
+  { type: 'defaulter-list', en: 'Fee Defaulter List', bn: 'বকেয়া আদায় তালিকা' },
+  { type: 'progress-card', en: 'Progress Card', bn: 'অগ্রগতি কার্ড', entity: 'students' },
+  { type: 'batch-progress', en: 'Batch Progress Report', bn: 'ব্যাচ অগ্রগতি প্রতিবেদন', entity: 'batches' },
+  { type: 'seat-plan', en: 'Exam Seat Plan', bn: 'পরীক্ষার আসন পরিকল্পনা', entity: 'exams' },
+  { type: 'duty-chart', en: 'Invigilation Duty Chart', bn: 'পরিদর্শক দায়িত্ব তালিকা', entity: 'exams' },
+  { type: 'waitlist', en: 'Batch Waitlist', bn: 'ব্যাচের অপেক্ষমাণ তালিকা', entity: 'batches' },
+  { type: 'class-diary', en: 'Class Diary', bn: 'ক্লাস ডায়েরি', entity: 'batches' },
+  { type: 'scholarship-letter', en: 'Scholarship Letter', bn: 'বৃত্তির চিঠি', entity: 'scholarshipAwards' },
+  { type: 'meeting-schedule', en: 'Guardian Meeting Schedule', bn: 'অভিভাবক সভার সময়সূচি', entity: 'meetings' },
+  { type: 'meeting-slip', en: 'Guardian Meeting Slip', bn: 'অভিভাবক সভার স্লিপ', entity: 'meetingSlots' },
+  { type: 'online-class-sheet', en: 'Online Class Sheet', bn: 'অনলাইন ক্লাসের তালিকা', entity: 'batches' },
+  { type: 'item-analysis', en: 'Question Item Analysis', bn: 'প্রশ্ন বিশ্লেষণ', entity: 'mcqTests' },
+  { type: 'alumni-list', en: 'Alumni List', bn: 'প্রাক্তন শিক্ষার্থী তালিকা' },
+  { type: 'omr-sheet', en: 'OMR Bubble Sheet', bn: 'ওএমআর বাবল শিট', entity: 'mcqTests' },
+  { type: 'hostel-occupancy', en: 'Hostel Occupancy', bn: 'হোস্টেল আসন অবস্থা' },
+  { type: 'transport-route', en: 'Transport Route List', bn: 'পরিবহন রুট তালিকা', entity: 'transportRoutes' },
 ];
 const PRINT_ID_PARAM: Record<string, string> = {
   students: 'studentId', enrollments: 'enrollmentId', payments: 'paymentId',
   invoices: 'invoiceId', batches: 'batchId', exams: 'examId', papers: 'paperId',
   payroll: 'payrollId', certificates: 'certificateId',
+  scholarshipAwards: 'awardId', meetings: 'meetingId', meetingSlots: 'slotId',
+  mcqTests: 'testId', transportRoutes: 'routeId',
 };
 export function PrintStudio() {
   const ctx = useLang(); const { t } = ctx; const app = useApp();
@@ -902,7 +925,7 @@ export function PrintStudio() {
   };
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head"><div><h2>{t('printStudio')}</h2>
         <p className="muted">{t('printHint')}</p></div>
         <div className="head-actions">
@@ -930,7 +953,8 @@ export function PrintStudio() {
             <label className="form-field"><span>{doc.second === 'exams' ? t('exam') : t('admission')}</span>
               <RefPicker entity={doc.second} value={secondId} onChange={setSecondId} /></label>
           )}
-          {docType === 'attendance-sheet' && (
+          {['attendance-sheet', 'defaulter-list', 'class-diary',
+            'online-class-sheet'].includes(docType) && (
             <label className="form-field"><span>{t('date')}</span>
               <input type="date" className="input" value={printDate}
                 onChange={e => setPrintDate(e.target.value)} /></label>

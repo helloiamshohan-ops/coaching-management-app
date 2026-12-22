@@ -2,8 +2,14 @@ import { describe, it, expect } from 'vitest';
 import {
   PRINT_KINDS, renderPrintDocument, formatMoneyPaisa, formatPrintDate,
   formatPeriod, amountInWords, toBnDigits, isValidLogoDataUrl, escapeHtml,
+  code39Modules, barcodeSvg,
   type PrintKind,
 } from '../src/main/print';
+
+/** Embedded-font base64 can contain the substrings 'NaN'/'undefined' by
+ *  chance; strip @font-face rules before asserting on document content. */
+const stripFontFace = (html: string): string =>
+  html.replace(/@font-face\{[^}]*\}/g, '');
 
 const institute = {
   name: 'Medha Coaching Centre', address: 'House 12, Dhanmondi, Dhaka',
@@ -36,7 +42,7 @@ const sample: Partial<Record<PrintKind, Record<string, unknown>>> = {
   'answer-sheet': { exam_name: 'Monthly Test', student_name: 'Ayesha Rahman', roll: '101', question_count: 20 },
   'answer-key': { exam_name: 'Monthly Test',
     questions: [{ question: 'What is the SI unit of force?', options: ['Newton', 'Joule'], answer: 'Newton', explanation: 'F = ma', marks: 1 }] },
-  'admit-card': { student_name: 'Ayesha Rahman', roll: '101', exam_name: 'Monthly Test', date: '2027-01-05', start_time: '10:00', center: 'Hall 1' },
+  'admit-card': { student_name: 'Ayesha Rahman', roll: '101', admission_id: 'ADM-2026-001', exam_name: 'Monthly Test', date: '2027-01-05', start_time: '10:00', center: 'Hall 1' },
   marksheet: { student_name: 'Ayesha Rahman', roll: '101', exam_name: 'Monthly Test', grade: 'A+', gpa: 5, result: 'Passed',
     rows: [{ subject_name: 'Physics', full_marks: 100, written: 65, mcq: 23, practical: 0, viva: 0, grade: 'A+' }] },
   'merit-list': { exam_name: 'Monthly Test', rows: [
@@ -44,11 +50,94 @@ const sample: Partial<Record<PrintKind, Record<string, unknown>>> = {
   ] },
   'salary-slip': { person_name: 'Mr. Karim', person_type: 'Teacher', period: '2026-12', base: 4000000, bonus: 200000, deduction: 100000, advance: 500000, method: 'Bank' },
   certificate: { cert_no: 'CERT-2026-001', student_name: 'Ayesha Rahman', kind: 'Course Completion', course_name: 'SSC 2027', issued_on: '2026-12-21', signatory: 'Shohan Khan' },
+  'defaulter-list': { asOf: '2026-12-21', total_due: 450000, students: [
+    { roll: '101', student_name: 'Ayesha Rahman', batch_name: 'SSC-A',
+      guardian_phone: '01800000000', invoices: 2, oldest_due_date: '2026-11-10',
+      aging: { '31-60': 300000, '1-30': 150000 }, stage: 'Guardian Call',
+      promise_date: '2026-12-25', due: 450000 }] },
+  'progress-card': { student: { name: 'Ayesha Rahman', roll: '101' },
+    batches: [{ batchName: 'SSC-A', roll: '101', admissionId: 'ADM-2026-001' }],
+    attendance: { Present: 40, Absent: 2, Late: 1, Leave: 1, Excused: 0,
+      total: 44, presentPct: 93.18 },
+    overallPct: 88.5,
+    exams: [{ examName: 'Monthly Test', date: '2026-12-10', obtained: 88,
+      fullMarks: 100, pct: 88, grade: 'A+', merit: 3 }],
+    subjects: [{ subjectName: 'Physics', exams: 2, avgPct: 90 }],
+    fees: { billed: 600000, paid: 450000, due: 150000 },
+    remark: { remark: 'Keep it up.' } },
+  'batch-progress': { batch: { name: 'SSC-A' },
+    summary: { students: 1, avgAttendancePct: 93.18, avgOverallPct: 88.5,
+      totalFeeDue: 150000 },
+    students: [{ roll: '101', studentName: 'Ayesha Rahman',
+      attendancePct: 93.18, overallPct: 88.5, examsTaken: 2,
+      weakestSubject: 'Chemistry', feeDue: 150000 }] },
+  'seat-plan': { exam: { name: 'Monthly Test', date: '2027-01-05',
+      start_time: '10:00' }, seated: 1, capacity: 20,
+    allocations: [{ room_name: 'Hall 1', seat_label: 'A1', roll: '101',
+      student_name: 'Ayesha Rahman', batch_name: 'SSC-A',
+      admission_id: 'ADM-2026-001' }] },
+  'duty-chart': { exam: { name: 'Monthly Test', date: '2027-01-05' },
+    duties: [{ teacher_name: 'Mr. Karim', room_label: 'Hall 1',
+      role: 'Chief Invigilator', status: 'Assigned' }] },
+  waitlist: { batch_name: 'SSC-A', rows: [
+    { position: 1, student_name: 'Tanvir Hasan', phone: '01900000000',
+      batch_name: 'SSC-A', joined_on: '2026-12-01', status: 'Waiting',
+      offer_expires_on: '2026-12-28' }] },
+  'class-diary': { batch: { name: 'SSC-A' }, from: '2026-12-15',
+    to: '2026-12-21', entries: [
+      { date: '2026-12-21', subject_name: 'Physics', chapter_name: 'Motion',
+        topic_taught: 'Equations of motion', homework: 'Ex 3.1',
+        homework_due: '2026-12-23', next_topic: 'Force',
+        teacher_name: 'Mr. Karim' }] },
+  'scholarship-letter': { student_name: 'Ayesha Rahman', roll: '101',
+    scheme_name: 'Merit Scholarship', kind: 'Merit', value_amount: 150000,
+    course_name: 'SSC 2027', batch_name: 'SSC-A', start_date: '2027-01-01',
+    end_date: '2027-06-30', approved_by: 'Shohan Khan', date: '2026-12-21' },
+  'meeting-schedule': { meeting: { name: 'Guardian Meeting',
+      date: '2026-12-27', venue: 'Hall 1' },
+    slots: [{ slot_time: '16:00', student_name: 'Ayesha Rahman', roll: '101',
+      guardian_name: 'Md. Rahman', guardian_phone: '01800000000',
+      status: 'Invited' }] },
+  'meeting-slip': { meeting: { name: 'Guardian Meeting', date: '2026-12-27',
+      venue: 'Hall 1' },
+    slot: { student_name: 'Ayesha Rahman', guardian_name: 'Md. Rahman',
+      guardian_phone: '01800000000', slot_time: '16:00' }, roll: '101' },
+  'online-class-sheet': { from: '2026-12-21', classes: [
+    { scheduled_date: '2026-12-22', scheduled_time: '20:00',
+      name: 'Physics Live', batch_name: 'SSC-A', subject_name: 'Physics',
+      teacher_name: 'Mr. Karim', platform: 'Zoom',
+      link: 'https://example.com/class', status: 'Scheduled' }] },
+  'item-analysis': { test: { name: 'MCQ Test 1' }, attempts: 30,
+    questions: [{ position: 1, question: 'SI unit of force?',
+      chapterName: 'Motion', correct: 25, wrong: 4, unanswered: 1,
+      correctPct: 83.33,
+      mostChosenWrong: { letter: 'B', option: 'Joule', count: 3 } }],
+    chapters: [{ chapterName: 'Motion', accuracyPct: 83.33 }] },
+  'alumni-list': { count: 1, alumni: [
+    { student_name: 'Old Student', completion_year: 2024,
+      result_achieved: 'A+', institution_now: 'Dhaka University',
+      designation: 'CSE', phone: '01700000000', consent_publish: 1,
+      status: 'Active' }] },
+  'omr-sheet': { test: { name: 'MCQ Test 1' }, questionCount: 25,
+    student_name: 'Ayesha Rahman', roll: '101',
+    admission_id: 'ADM-2026-001' },
+  'hostel-occupancy': { totalBeds: 4, occupied: 1, rooms: [
+    { building: 'Main', name: 'Room 1', beds: 4, occupied: 1, freeBeds: 3,
+      status: 'Available',
+      allocations: [{ student_name: 'Ayesha Rahman', bed_label: 'B1',
+        from_date: '2026-12-01', status: 'Active' }] }] },
+  'transport-route': { route: { name: 'Dhanmondi Route', stops: 'Kalabagan, Science Lab' },
+    vehicle: { name: 'Microbus 1', driver_name: 'Mr. Driver',
+      driver_phone: '01600000000', capacity: 12 },
+    assigned: 1, capacity: 12, seatsFree: 11,
+    rows: [{ student_name: 'Ayesha Rahman', roll: '101', batch_name: 'SSC-A',
+      pickup_point: 'Kalabagan', guardian_phone: '01800000000',
+      start_date: '2026-12-01', status: 'Active' }] },
 };
 
 describe('print kinds', () => {
   it('renders every kind as a complete A4 HTML document with header/footer', () => {
-    expect(PRINT_KINDS).toHaveLength(16);
+    expect(PRINT_KINDS).toHaveLength(32);
     for (const kind of PRINT_KINDS) {
       const html = renderPrintDocument(kind, sample[kind] || {},
         { ...opts, authorized: true });
@@ -56,8 +145,8 @@ describe('print kinds', () => {
       expect(html, kind).toContain('Medha Coaching Centre');
       expect(html, kind).toContain('MERQO Coaching Management Suite');
       expect(html, kind).toMatch(/@page\{size:(210mm 297mm|297mm 210mm);margin:/);
-      expect(html, kind).not.toContain('undefined');
-      expect(html, kind).not.toContain('NaN');
+      expect(stripFontFace(html), kind).not.toContain('undefined');
+      expect(stripFontFace(html), kind).not.toContain('NaN');
     }
   });
 
@@ -200,5 +289,47 @@ describe('safety and branding', () => {
     for (const kind of PRINT_KINDS) {
       expect(() => renderPrintDocument(kind, {}, { authorized: true })).not.toThrow();
     }
+  });
+});
+
+describe('competitor-gap print kinds (v0.2.0)', () => {
+  it('renders all 16 gap kinds EN + BN with Bengali titles/digits', () => {
+    const gapKinds = PRINT_KINDS.slice(16);
+    expect(gapKinds).toHaveLength(16);
+    for (const kind of gapKinds) {
+      const en = renderPrintDocument(kind, sample[kind] || {}, opts);
+      const bn = renderPrintDocument(kind, sample[kind] || {},
+        { ...opts, lang: 'bn' });
+      expect(stripFontFace(en), kind).not.toContain('NaN');
+      expect(stripFontFace(bn), kind).not.toContain('undefined');
+      expect(bn, kind).toMatch(/[\u0980-\u09FE]/);
+    }
+    expect(renderPrintDocument('defaulter-list', sample['defaulter-list']!,
+      { ...opts, lang: 'bn' })).toContain('বকেয়া আদায় তালিকা');
+    expect(renderPrintDocument('progress-card', sample['progress-card']!, opts))
+      .toContain('93.18%');
+    expect(renderPrintDocument('defaulter-list', sample['defaulter-list']!, opts))
+      .toContain('৳4,500.00');
+  });
+
+  it('admit card carries Code 39 barcode + plain-text admission ID', () => {
+    const html = renderPrintDocument('admit-card', sample['admit-card']!, opts);
+    expect(html).toContain('class="barcode"');
+    expect(html).toContain('ADM-2026-001');
+    expect(html).toContain('aria-label="Code 39 barcode ADM-2026-001"');
+    const { payload, modules } = code39Modules('ADM-2026-001');
+    expect(payload).toBe('ADM-2026-001');
+    expect(modules).toMatch(/^[01]+$/);
+    expect(barcodeSvg('')).toBe('');
+    // BN mode keeps the identifier Latin under the bars.
+    expect(renderPrintDocument('admit-card', sample['admit-card']!,
+      { ...opts, lang: 'bn' })).toContain('ADM-2026-001');
+  });
+
+  it('signature blocks keep 20mm clear space, max width 70mm', () => {
+    const html = renderPrintDocument('payment-receipt',
+      sample['payment-receipt']!, opts);
+    expect(html).toContain('padding-top:20mm');
+    expect(html).toContain('max-width:70mm');
   });
 });

@@ -8,7 +8,7 @@ export type ApiResult<T = unknown> =
 
 export const APP_NAME = 'MERQO Coaching Management Suite';
 export const APP_SHORT_NAME = 'MERQO CM';
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 export const DEVELOPER_NAME = 'Shohan Khan';
 export const DEVELOPER_EMAIL = 'helloiamshohan@gmail.com';
 export const PRODUCT_EMAIL = 'merqoonline@gmail.com';

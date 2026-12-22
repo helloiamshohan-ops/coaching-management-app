@@ -37,7 +37,7 @@ and tenant (institute/branch) scoping before any query runs.
 | `src/main/service.ts` | Dispatcher: auth, RBAC, generic CRUD, dashboard, settings, backup/restore, branch export/import, global search |
 | `src/main/academic.ts` | Duplicate detection, lifecycle, attendance analytics, routine conflicts, marks/grading/merit/GPA, question papers, MCQ engine, certificates |
 | `src/main/finance.ts` | Fees, invoices, payment allocation, due/advance/waiver/refund, ledger, payroll, reports, reconciliation |
-| `src/main/print.ts` | 16 A4 print documents, BN/EN, protected answer key |
+| `src/main/print.ts` | 32 A4 print documents, BN/EN, protected answer key |
 | `src/main/licensing.ts` / `fingerprint.ts` | Ed25519 verify/issue, device fingerprint |
 | `src/main/lan.ts` | LAN host RPC (port 47822) |
 | `src/main/branding.ts` | Institute logo validation, brand assets |

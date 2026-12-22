@@ -2015,6 +2015,1532 @@ export function teacherWorkload(db: Db, opts: {
   return { teachers: result };
 }
 
+
+// ---------------------------------------------------------------------------
+// Competitor-gap waves 1-3 (docs/COMPETITOR_GAP_CM.md §5-6).
+// Offline only: guardian messages are copy-only text (never "sent"), online
+// classes are link records (never hosted), OMR is a printed bubble sheet plus
+// a fast entry grid (never machine-read), barcode entry works with a cheap
+// keyboard-wedge scanner on the admit card (never an identity card).
+// ---------------------------------------------------------------------------
+const addDays = (date: string, days: number): string => {
+  const d = new Date(`${date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const daysBetweenDates = (from: string, to: string): number =>
+  Math.round((Date.parse(to) - Date.parse(from)) / 86400000);
+const todayLocal = (): string => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+function scopedRows(db: Db, table: string, instituteId: string, where = '1=1', params: any[] = []): Row[] {
+  if (!tableExists(db, table)) return [];
+  const s = scope(db, table, instituteId);
+  return all(db, `SELECT * FROM ${table} WHERE ${where}${s.sql}`, [...params, ...s.params]);
+}
+function nameMap(db: Db, table: string, instituteId: string): Map<string, string> {
+  return new Map(scopedRows(db, table, instituteId).map((r) => [String(r.id), String(r.name ?? '')]));
+}
+
+// --- 1. Message templates (copy-only) --------------------------------------
+export const MESSAGE_PLACEHOLDERS = ['student', 'guardian', 'batch', 'amount',
+  'due_date', 'exam', 'marks', 'rank', 'institute', 'phone', 'date', 'time', 'link'] as const;
+/** Replace {placeholders}; unknown/missing values become blank, never "{x}". */
+export function renderMessageTemplate(body: unknown, values: Record<string, unknown> = {}): string {
+  return String(body ?? '').replace(/\{([a-z_]+)\}/gi, (_m, key: string) => {
+    const v = values[key] ?? values[key.toLowerCase()];
+    return v === null || v === undefined ? '' : String(v);
+  }).replace(/[ \t]{2,}/g, ' ').trim();
+}
+export interface DefaultTemplate { name: string; kind: string; lang: string; body: string }
+export const DEFAULT_MESSAGE_TEMPLATES: DefaultTemplate[] = [
+  { name: 'Absence (English)', kind: 'Absence', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, {student} was absent from {batch} class today ({date}). Please let us know the reason. — {institute}, {phone}' },
+  { name: 'অনুপস্থিতি (বাংলা)', kind: 'Absence', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {student} আজ ({date}) {batch} ব্যাচের ক্লাসে অনুপস্থিত ছিল। অনুগ্রহ করে কারণ জানাবেন। — {institute}, {phone}' },
+  { name: 'Fee Due (English)', kind: 'Fee Due', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, {student} ({batch}) has a fee due of {amount}. Please pay by {due_date}. Thank you. — {institute}, {phone}' },
+  { name: 'ফি বকেয়া (বাংলা)', kind: 'Fee Due', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {student} ({batch})-এর {amount} টাকা ফি বকেয়া আছে। অনুগ্রহ করে {due_date} তারিখের মধ্যে পরিশোধ করুন। ধন্যবাদ। — {institute}, {phone}' },
+  { name: 'Result (English)', kind: 'Result', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, {student} scored {marks} in {exam} (merit position {rank}). — {institute}, {phone}' },
+  { name: 'ফলাফল (বাংলা)', kind: 'Result', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {student} {exam} পরীক্ষায় {marks} নম্বর পেয়েছে (মেধাক্রম {rank})। — {institute}, {phone}' },
+  { name: 'Admission (English)', kind: 'Admission', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, admission of {student} in {batch} at {institute} is confirmed. Classes start soon; please contact {phone} for details.' },
+  { name: 'ভর্তি (বাংলা)', kind: 'Admission', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {institute}-এ {batch} ব্যাচে {student}-এর ভর্তি নিশ্চিত হয়েছে। বিস্তারিত জানতে {phone} নম্বরে যোগাযোগ করুন।' },
+  { name: 'Routine Change (English)', kind: 'Routine Change', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, the {batch} class on {date} will be held at {time}. — {institute}, {phone}' },
+  { name: 'রুটিন পরিবর্তন (বাংলা)', kind: 'Routine Change', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {batch} ব্যাচের {date} তারিখের ক্লাস {time} সময়ে অনুষ্ঠিত হবে। — {institute}, {phone}' },
+  { name: 'Guardian Meeting (English)', kind: 'Meeting', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, you are invited to a guardian meeting for {student} ({batch}) on {date} at {time}. — {institute}, {phone}' },
+  { name: 'অভিভাবক সভা (বাংলা)', kind: 'Meeting', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {student} ({batch})-এর অভিভাবক সভায় {date} তারিখে {time} সময়ে আপনাকে আমন্ত্রণ জানানো হচ্ছে। — {institute}, {phone}' },
+  { name: 'Homework (English)', kind: 'Homework', lang: 'English',
+    body: 'Assalamu alaikum {guardian}, homework for {student} ({batch}) is due on {due_date}. Please ensure it is completed. — {institute}' },
+  { name: 'হোমওয়ার্ক (বাংলা)', kind: 'Homework', lang: 'Bengali',
+    body: 'আসসালামু আলাইকুম {guardian}, {student} ({batch})-এর হোমওয়ার্ক {due_date} তারিখে জমা দিতে হবে। অনুগ্রহ করে সম্পন্ন করা নিশ্চিত করুন। — {institute}' },
+];
+/** Seed the BN+EN defaults once per institute (setup / demo / first use). */
+export function ensureMessageTemplates(db: Db, instituteId: string): { created: number; total: number } {
+  requireInstitute(instituteId);
+  if (!tableExists(db, 'message_templates')) return { created: 0, total: 0 };
+  const existing = scopedRows(db, 'message_templates', instituteId);
+  const have = new Set(existing.map((r) => `${r.kind}|${r.lang}`));
+  let created = 0;
+  for (const t of DEFAULT_MESSAGE_TEMPLATES) {
+    if (have.has(`${t.kind}|${t.lang}`)) continue;
+    insertRow(db, 'message_templates', instituteId, { ...t, status: 'Active' });
+    created++;
+  }
+  return { created, total: existing.length + created };
+}
+/** Bulk copy list: one rendered message per recipient, guardian phone first. */
+export function buildCopyList(templateBody: unknown,
+  recipients: { phone?: unknown; values?: Record<string, unknown> }[]): { text: string; count: number } {
+  const lines = recipients.map((r) => {
+    const msg = renderMessageTemplate(templateBody, r.values ?? {});
+    const phone = String(r.phone ?? '').trim();
+    return phone ? `${phone}\t${msg}` : msg;
+  }).filter((l) => l.trim());
+  return { text: lines.join('\n'), count: lines.length };
+}
+
+// --- 3. Progress report (longitudinal, guardian-facing data) ---------------
+export function progressReport(db: Db, opts: {
+  instituteId: string; studentId: string; from?: string; to?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const student = fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const from = opts.from ? assertDate(opts.from, 'from') : null;
+  const to = opts.to ? assertDate(opts.to, 'to') : null;
+  const inRange = (date: unknown): boolean => {
+    const d = String(date ?? '').slice(0, 10);
+    return (!from || d >= from) && (!to || d <= to);
+  };
+  const att = scopedRows(db, 'attendance', instituteId,
+    "person_type='Student' AND person_id=?", [opts.studentId]).filter((r) => inRange(r.date));
+  const attCounts: Record<string, number> = { Present: 0, Absent: 0, Late: 0, Leave: 0, Excused: 0 };
+  for (const r of att) if (String(r.status) in attCounts) attCounts[String(r.status)]++;
+  const attTotal = att.length;
+  const perf = studentPerformance(db, { instituteId, studentId: opts.studentId });
+  // Exam-by-exam trend with merit position where the exam has results.
+  const examRows = scopedRows(db, 'marks', instituteId, 'student_id=?', [opts.studentId]);
+  const examsById = new Map(scopedRows(db, 'exams', instituteId).map((e) => [String(e.id), e]));
+  const exams = examRows
+    .map((m) => {
+      const exam = examsById.get(String(m.exam_id));
+      if (!exam || !inRange(exam.date)) return null;
+      const c = computeMarkTotal(m, { fullMarks: exam.full_marks, passMarks: exam.pass_marks,
+        negativePerWrong: exam.negative_mark });
+      let merit: number | null = null;
+      try {
+        const results = examResults(db, { instituteId, examId: String(exam.id) }).results;
+        const mine = results.find((r: Row) => String(r.student_id) === String(opts.studentId));
+        merit = mine ? Number(mine.merit ?? mine.rank ?? 0) || null : null;
+      } catch { merit = null; }
+      return { examId: String(exam.id), examName: exam.name ?? null, date: exam.date ?? null,
+        subjectId: exam.subject_id ?? null, obtained: c.total, fullMarks: Number(exam.full_marks ?? 0),
+        pct: c.pct, grade: c.pct === null ? null : letterGrade(c.pct), absent: c.absent, merit };
+    })
+    .filter(Boolean)
+    .sort((a: any, b: any) => String(a.date ?? '').localeCompare(String(b.date ?? '')));
+  const invoices = scopedRows(db, 'invoices', instituteId, 'student_id=?', [opts.studentId])
+    .filter((i) => String(i.status) !== 'Cancelled');
+  const billed = invoices.reduce((s, i) => s + Number(i.amount ?? 0) - Number(i.discount ?? 0) + Number(i.fine ?? 0), 0);
+  const paid = invoices.reduce((s, i) => s + Number(i.paid ?? 0), 0);
+  const enrollments = scopedRows(db, 'enrollments', instituteId, 'student_id=?', [opts.studentId]);
+  const batchNames = nameMap(db, 'batches', instituteId);
+  const remarks = scopedRows(db, 'report_remarks', instituteId, 'student_id=?', [opts.studentId])
+    .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')));
+  const subjects = perf.subjects;
+  return {
+    student, from, to,
+    batches: enrollments.filter((e) => e.status === 'Active')
+      .map((e) => ({ batchId: e.batch_id, batchName: batchNames.get(String(e.batch_id)) ?? null,
+        roll: e.roll ?? student.roll ?? null, admissionId: e.admission_id ?? null })),
+    attendance: { ...attCounts, total: attTotal,
+      presentPct: attTotal ? round2(((attCounts.Present + attCounts.Late) / attTotal) * 100) : null },
+    overallPct: perf.overallPct, examsTaken: exams.length, exams,
+    subjects, bestSubject: subjects.length ? subjects[subjects.length - 1] : null,
+    weakestSubject: subjects.length ? subjects[0] : null,
+    weakSubjects: perf.weakSubjects, strongSubjects: perf.strongSubjects,
+    weakTopics: perf.weakTopics, improvement: perf.improvement,
+    assignments: perf.assignments, mcq: perf.mcq,
+    fees: { billed, paid, due: Math.max(billed - paid, 0), invoices: invoices.length },
+    remark: remarks[0] ?? null,
+  };
+}
+export function batchProgress(db: Db, opts: {
+  instituteId: string; batchId: string; from?: string; to?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  const enrolled = activeEnrollments(db, instituteId, 'batch_id=?', [opts.batchId]);
+  const rows = enrolled.map((e) => {
+    const p = progressReport(db, { instituteId, studentId: String(e.student_id), from: opts.from, to: opts.to });
+    return { studentId: String(e.student_id), studentName: p.student.name ?? null,
+      roll: e.roll ?? p.student.roll ?? null, attendancePct: p.attendance.presentPct,
+      overallPct: p.overallPct, examsTaken: p.examsTaken, feeDue: p.fees.due,
+      weakestSubject: p.weakestSubject?.subjectName ?? null };
+  }).sort((a, b) => (b.overallPct ?? -1) - (a.overallPct ?? -1));
+  const avg = (xs: (number | null)[]): number | null => {
+    const v = xs.filter((x): x is number => x !== null && x !== undefined);
+    return v.length ? round2(v.reduce((a, b) => a + b, 0) / v.length) : null;
+  };
+  return { batch, from: opts.from ?? null, to: opts.to ?? null, students: rows,
+    summary: { students: rows.length, avgAttendancePct: avg(rows.map((r) => r.attendancePct)),
+      avgOverallPct: avg(rows.map((r) => r.overallPct)),
+      totalFeeDue: rows.reduce((s, r) => s + r.feeDue, 0) } };
+}
+export function saveReportRemark(db: Db, opts: {
+  instituteId: string; studentId: string; periodLabel?: string; from?: string; to?: string;
+  teacherId?: string; remark: string; guardianSignature?: boolean;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const periodLabel = String(opts.periodLabel ?? '').trim()
+    || `${opts.from ?? ''} – ${opts.to ?? ''}`.trim();
+  const existing = scopedRows(db, 'report_remarks', instituteId,
+    'student_id=? AND period_label=?', [opts.studentId, periodLabel])[0];
+  const data = { student_id: opts.studentId, period_label: periodLabel,
+    from_date: opts.from ?? null, to_date: opts.to ?? null, teacher_id: opts.teacherId ?? null,
+    remark: String(opts.remark ?? ''), guardian_signature: opts.guardianSignature === false ? 0 : 1 };
+  if (existing) { updateRow(db, 'report_remarks', String(existing.id), data); return { ...existing, ...data }; }
+  const id = insertRow(db, 'report_remarks', instituteId, data);
+  return { id, ...data };
+}
+
+// --- 4. Exam seat plan + invigilation duty ---------------------------------
+export interface SeatRoomInput { id?: string | null; name?: string; rows?: number; cols?: number; capacity?: number }
+export function allocateSeats(
+  students: { id: string; roll?: unknown; name?: unknown; batch_id?: unknown }[],
+  rooms: SeatRoomInput[], strategy = 'Roll Order', seed: string | number = 'merqo',
+): { allocations: Row[]; capacity: number } {
+  if (!rooms.length) fail('NO_ROOMS', 'At least one exam room is required for a seat plan');
+  const roomSeats = rooms.map((room, ri) => {
+    const cols = Math.max(1, Math.trunc(Number(room.cols ?? 0)) || 0);
+    const rows = Math.max(1, Math.trunc(Number(room.rows ?? 0)) || 0);
+    const capacity = Math.max(0, Math.trunc(Number(room.capacity ?? 0)) || (rows && cols ? rows * cols : 0));
+    if (!capacity) fail('ROOM_CAPACITY', `Room ${room.name ?? ri + 1} needs rows x columns or a capacity`);
+    const c = cols || Math.ceil(Math.sqrt(capacity));
+    return { room, capacity, cols: c, rows: rows || Math.ceil(capacity / c) };
+  });
+  const capacity = roomSeats.reduce((s, r) => s + r.capacity, 0);
+  if (students.length > capacity) {
+    fail('SEAT_CAPACITY', `${students.length} students but only ${capacity} seats in the selected rooms`);
+  }
+  let ordered = [...students];
+  if (strategy === 'Shuffled') ordered = shuffleSeeded(ordered, seed);
+  else if (strategy === 'Mixed Batch') {
+    const groups = new Map<string, typeof ordered>();
+    for (const s of ordered) {
+      const k = String(s.batch_id ?? '(none)');
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(s);
+    }
+    for (const g of groups.values()) g.sort((a, b) => String(a.roll ?? '').localeCompare(String(b.roll ?? ''), undefined, { numeric: true }));
+    ordered = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const g of groups.values()) { const next = g.shift(); if (next) { ordered.push(next); added = true; } }
+    }
+  } else {
+    ordered.sort((a, b) => String(a.roll ?? '').localeCompare(String(b.roll ?? ''), undefined, { numeric: true })
+      || String(a.name ?? '').localeCompare(String(b.name ?? '')));
+  }
+  const allocations: Row[] = [];
+  let idx = 0;
+  for (const { room, capacity: cap, cols } of roomSeats) {
+    for (let seat = 0; seat < cap && idx < ordered.length; seat++, idx++) {
+      const rowNo = Math.floor(seat / cols) + 1, colNo = (seat % cols) + 1;
+      allocations.push({ student_id: ordered[idx].id, batch_id: ordered[idx].batch_id ?? null,
+        room_id: room.id ?? null, room_name: room.name ?? null,
+        seat_label: `${String.fromCharCode(64 + Math.min(rowNo, 26))}${colNo}`,
+        row_no: rowNo, col_no: colNo });
+    }
+  }
+  return { allocations, capacity };
+}
+export function generateSeatPlan(db: Db, opts: {
+  instituteId: string; examId: string; rooms?: SeatRoomInput[];
+  strategy?: string; seed?: string; name?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
+  const studentsById = new Map(scopedRows(db, 'students', instituteId).map((s) => [String(s.id), s]));
+  const seen = new Set<string>(); const roster: Row[] = [];
+  const addStudent = (studentId: string, batchId: unknown, roll: unknown) => {
+    if (seen.has(studentId) || !studentsById.has(studentId)) return;
+    seen.add(studentId);
+    roster.push({ id: studentId, name: studentsById.get(studentId)?.name ?? null,
+      roll: roll ?? studentsById.get(studentId)?.roll ?? null, batch_id: batchId ?? null });
+  };
+  const enrollments = exam.batch_id
+    ? activeEnrollments(db, instituteId, 'batch_id=?', [String(exam.batch_id)])
+    : activeEnrollments(db, instituteId, '1=1', []);
+  for (const e of enrollments) addStudent(String(e.student_id), e.batch_id, e.roll);
+  // Open model-test registrations sit the same exam (external students).
+  for (const r of scopedRows(db, 'model_test_registrations', instituteId,
+    "exam_id=? AND status IN ('Registered','Attended','Converted')", [opts.examId])) {
+    if (r.student_id) addStudent(String(r.student_id), exam.batch_id ?? null, r.roll);
+  }
+  let rooms = opts.rooms ?? [];
+  if (!rooms.length && exam.room_id) {
+    const room = scopedRows(db, 'classrooms', instituteId, 'id=?', [String(exam.room_id)])[0];
+    if (room) rooms = [{ id: String(room.id), name: String(room.name ?? 'Room'),
+      capacity: Number(room.capacity ?? 0) || roster.length }];
+  }
+  if (!rooms.length) rooms = [{ name: 'Main Hall', capacity: Math.max(roster.length, 1) }];
+  const strategy = opts.strategy ?? 'Roll Order';
+  const seed = String(opts.seed ?? opts.examId);
+  const { allocations, capacity } = allocateSeats(roster as any, rooms, strategy, seed);
+  return tx(db, () => {
+    const planId = insertRow(db, 'seat_plans', instituteId, {
+      name: opts.name ?? `${exam.name ?? 'Exam'} — Seat Plan`, exam_id: opts.examId,
+      strategy, seed, rooms_json: JSON.stringify(rooms), status: 'Final' });
+    const saved = allocations.map((a) => {
+      const id = insertRow(db, 'seat_allocations', instituteId,
+        { ...a, plan_id: planId, exam_id: opts.examId });
+      return { id, ...a, student_name: studentsById.get(String(a.student_id))?.name ?? null,
+        roll: roster.find((r) => r.id === a.student_id)?.roll ?? null };
+    });
+    return { planId, exam, strategy, seed, capacity, seated: saved.length, allocations: saved };
+  });
+}
+export function assignExamDuty(db: Db, opts: {
+  instituteId: string; examId: string; teacherId: string;
+  roomId?: string; roomName?: string; role?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
+  fetchScoped(db, 'teachers', instituteId, opts.teacherId, 'Teacher');
+  const conflicts: string[] = [];
+  const sameExam = scopedRows(db, 'exam_duties', instituteId,
+    "exam_id=? AND teacher_id=? AND status<>'Cancelled'", [opts.examId, opts.teacherId]);
+  if (sameExam.length) conflicts.push('Teacher already has a duty in this exam');
+  const examDate = String(exam.date ?? '').slice(0, 10);
+  if (examDate) {
+    const leave = scopedRows(db, 'leave_records', instituteId,
+      "person_type='Teacher' AND person_id=? AND status='Approved'", [opts.teacherId])
+      .filter((l) => String(l.from_date ?? '') <= examDate && String(l.to_date ?? '') >= examDate);
+    if (leave.length) conflicts.push('Teacher is on approved leave on the exam date');
+    const start = timeToMinutes(exam.start_time);
+    if (start !== null) {
+      const end = start + Math.max(Number(exam.duration_min ?? 60), 1);
+      const weekday = weekdayOf(examDate);
+      const clash = scopedRows(db, 'routines', instituteId, 'teacher_id=?', [opts.teacherId])
+        .filter((r) => String(r.status ?? 'Scheduled') === 'Scheduled'
+          && (String(r.date_override ?? '').slice(0, 10) === examDate
+            || (!r.date_override && String(r.day) === weekday)))
+        .some((r) => {
+          const s = timeToMinutes(r.start_time), e = timeToMinutes(r.end_time);
+          return s !== null && e !== null && timesOverlap(start, end, s, e);
+        });
+      if (clash) conflicts.push('Teacher has a class at the exam time');
+    }
+  }
+  if (conflicts.length) fail('DUTY_CONFLICT', conflicts.join('; '));
+  const id = insertRow(db, 'exam_duties', instituteId, { exam_id: opts.examId,
+    room_id: opts.roomId ?? exam.room_id ?? null, room_name: opts.roomName ?? null,
+    teacher_id: opts.teacherId, role: opts.role ?? 'Invigilator', status: 'Assigned' });
+  return { id, examId: opts.examId, teacherId: opts.teacherId, conflicts: [] };
+}
+export function dutyChart(db: Db, opts: { instituteId: string; examId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
+  const teachers = nameMap(db, 'teachers', instituteId);
+  const rooms = nameMap(db, 'classrooms', instituteId);
+  const duties = scopedRows(db, 'exam_duties', instituteId, 'exam_id=?', [opts.examId])
+    .map((d) => ({ ...d, teacher_name: teachers.get(String(d.teacher_id)) ?? null,
+      room_label: d.room_name ?? rooms.get(String(d.room_id)) ?? null }));
+  return { exam, duties };
+}
+
+// --- 5. Barcode admit entry (Code 39, keyboard-wedge scanner) --------------
+const CODE39_PATTERNS: Record<string, string> = {
+  '0': '000110100', '1': '100100001', '2': '001100001', '3': '101100000',
+  '4': '000110001', '5': '100110000', '6': '001110000', '7': '000100101',
+  '8': '100100100', '9': '001100100', A: '100001001', B: '001001001',
+  C: '101001000', D: '000011001', E: '100011000', F: '001011000',
+  G: '000001101', H: '100001100', I: '001001100', J: '000011100',
+  K: '100000011', L: '001000011', M: '101000010', N: '000010011',
+  O: '100010010', P: '001010010', Q: '000001011', R: '100001010',
+  S: '001001010', T: '000011010', U: '110000001', V: '011000001',
+  W: '111000000', X: '010010001', Y: '110010000', Z: '011010000',
+  '-': '010000101', '.': '110000100', ' ': '011000100', $: '010101000',
+  '/': '010100010', '+': '010001010', '%': '000101010', '*': '010010100',
+};
+const CODE39_VALUES = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%';
+export function normalizeAdmitCode(raw: unknown): string {
+  return toLatinDigits(raw).trim().replace(/^\*|\*$/g, '').toUpperCase();
+}
+/** Code 39 modules ('1' = bar) with mod-43 checksum; payload stays plain text. */
+export function code39Encode(payloadRaw: unknown): { payload: string; checksum: string; modules: string } {
+  const payload = normalizeAdmitCode(payloadRaw);
+  if (!payload) fail('INVALID_CODE', 'Barcode payload is empty');
+  for (const ch of payload) {
+    if (!(ch in CODE39_PATTERNS) || ch === '*') fail('INVALID_CODE', `Character "${ch}" cannot be printed in a Code 39 barcode`);
+  }
+  const checksum = CODE39_VALUES[[...payload]
+    .reduce((s, ch) => s + CODE39_VALUES.indexOf(ch), 0) % 43];
+  const chars = ['*', ...payload, checksum, '*'];
+  const modules = chars.map((ch) => {
+    const pattern = CODE39_PATTERNS[ch];
+    return [...pattern].map((wide, i) => {
+      const width = wide === '1' ? 3 : 1;
+      return (i % 2 === 0 ? '1' : '0').repeat(width);
+    }).join('');
+  }).join('0');
+  return { payload, checksum, modules };
+}
+export function code39Decode(modules: string): string {
+  const runs: { bit: string; len: number }[] = [];
+  for (const bit of String(modules ?? '')) {
+    if (bit !== '0' && bit !== '1') fail('INVALID_CODE', 'Barcode modules must be 0/1');
+    const last = runs[runs.length - 1];
+    if (last && last.bit === bit) last.len++; else runs.push({ bit, len: 1 });
+  }
+  const byPattern = new Map(Object.entries(CODE39_PATTERNS).map(([ch, p]) => [p, ch]));
+  const chars: string[] = [];
+  let i = 0;
+  while (i < runs.length) {
+    if (runs[i].bit !== '1' || i + 9 > runs.length) fail('INVALID_CODE', 'Malformed barcode');
+    const pattern = runs.slice(i, i + 9).map((r) => (r.len >= 2 ? '1' : '0')).join('');
+    const ch = byPattern.get(pattern);
+    if (!ch) fail('INVALID_CODE', 'Unknown barcode character pattern');
+    chars.push(ch as string); i += 9;
+    if (i < runs.length) { // inter-character gap (single narrow space)
+      if (runs[i].bit !== '0') fail('INVALID_CODE', 'Malformed barcode gap');
+      i++;
+    }
+  }
+  if (chars.length < 4 || chars[0] !== '*' || chars[chars.length - 1] !== '*') {
+    fail('INVALID_CODE', 'Barcode is missing start/stop characters');
+  }
+  const payload = chars.slice(1, -2).join('');
+  const checksum = chars[chars.length - 2];
+  const expected = CODE39_VALUES[[...payload]
+    .reduce((s, ch) => s + CODE39_VALUES.indexOf(ch), 0) % 43];
+  if (checksum !== expected) fail('INVALID_CODE', 'Barcode checksum does not match');
+  return payload;
+}
+export const admitCodeFor = (enrollment: Row | null, student: Row | null): string =>
+  normalizeAdmitCode(enrollment?.admission_id ?? student?.roll ?? '');
+export function scanAdmitEntry(db: Db, opts: {
+  instituteId: string; code: string; examId?: string; batchId?: string;
+  date?: string; source?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const code = normalizeAdmitCode(opts.code);
+  if (!code) return { ok: false, status: 'unknown', code, message: 'Empty code' };
+  const exam = opts.examId ? fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam') : null;
+  const date = opts.date ? assertDate(opts.date, 'entry date')
+    : String(exam?.date ?? '').slice(0, 10) || todayLocal();
+  const enrollments = scopedRows(db, 'enrollments', instituteId)
+    .filter((e) => normalizeAdmitCode(e.admission_id) === code);
+  let enrollment: Row | null = enrollments.find((e) => e.status === 'Active') ?? enrollments[0] ?? null;
+  let student: Row | null = null;
+  if (enrollment) {
+    student = scopedRows(db, 'students', instituteId, 'id=?', [String(enrollment.student_id)])[0] ?? null;
+  }
+  if (!student && opts.examId) {
+    const reg = scopedRows(db, 'model_test_registrations', instituteId, 'exam_id=?', [opts.examId])
+      .find((r) => normalizeAdmitCode(r.roll) === code);
+    if (reg?.student_id) {
+      student = scopedRows(db, 'students', instituteId, 'id=?', [String(reg.student_id)])[0] ?? null;
+      enrollment = null;
+    }
+  }
+  if (!student) {
+    const byRoll = scopedRows(db, 'students', instituteId)
+      .filter((s) => normalizeAdmitCode(s.roll) === code && String(s.status) !== 'Archived');
+    if (byRoll.length === 1) {
+      student = byRoll[0];
+      enrollment = activeEnrollments(db, instituteId, 'student_id=?', [String(student.id)])[0] ?? null;
+    } else if (byRoll.length > 1) {
+      return { ok: false, status: 'ambiguous', code,
+        message: 'More than one student has this roll — scan the admission ID instead',
+        matches: byRoll.map((s) => ({ id: s.id, name: s.name, roll: s.roll })) };
+    }
+  }
+  if (!student) return { ok: false, status: 'unknown', code, message: 'Unknown code — no student found' };
+  const batchId = opts.batchId ?? exam?.batch_id ?? enrollment?.batch_id ?? null;
+  const prior = scopedRows(db, 'exam_entries', instituteId,
+    "student_id=? AND date=? AND status='Entered'", [String(student.id), date])
+    .filter((e) => (opts.examId ? String(e.exam_id) === String(opts.examId) : !e.exam_id));
+  if (prior.length) {
+    insertRow(db, 'exam_entries', instituteId, { exam_id: opts.examId ?? null,
+      student_id: student.id, batch_id: batchId, code, date, entered_at: nowIso(),
+      source: opts.source ?? 'Barcode Scan', status: 'Duplicate Scan' });
+    return { ok: false, status: 'duplicate', duplicate: true, code, student, enrollment,
+      message: 'Already entered — duplicate scan flagged' };
+  }
+  const entryId = insertRow(db, 'exam_entries', instituteId, { exam_id: opts.examId ?? null,
+    student_id: student.id, batch_id: batchId, code, date, entered_at: nowIso(),
+    source: opts.source ?? 'Barcode Scan', status: 'Entered' });
+  let attendanceMarked = false;
+  if (tableExists(db, 'attendance')) {
+    bulkMarkAttendance(db, { instituteId, date, batchId: batchId ? String(batchId) : null,
+      entries: [{ personId: String(student.id), status: 'Present', remarks: 'Barcode admit entry' }] });
+    attendanceMarked = true;
+  }
+  return { ok: true, status: 'entered', code, entryId, student, enrollment, attendanceMarked, date };
+}
+
+// --- 6. Batch waitlist + capacity ------------------------------------------
+export function capacityDashboard(db: Db, opts: { instituteId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batches = scopedRows(db, 'batches', instituteId)
+    .filter((b) => !['Completed', 'Archived'].includes(String(b.status ?? 'Active')));
+  const courseNames = nameMap(db, 'courses', instituteId);
+  const rows = batches.map((b) => {
+    const filled = activeCountInBatch(db, instituteId, String(b.id));
+    const capacity = Number(b.capacity ?? 0);
+    const waiting = scopedRows(db, 'waitlist', instituteId,
+      "batch_id=? AND status='Waiting'", [String(b.id)]).length;
+    const offered = scopedRows(db, 'waitlist', instituteId,
+      "batch_id=? AND status='Offered'", [String(b.id)]).length;
+    return { batchId: String(b.id), batchName: b.name ?? null,
+      courseName: courseNames.get(String(b.course_id)) ?? null, status: b.status ?? null,
+      filled, capacity, waiting, offered,
+      seatsFree: capacity > 0 ? Math.max(capacity - filled, 0) : null,
+      full: capacity > 0 && filled >= capacity,
+      fillPct: capacity > 0 ? round2((filled / capacity) * 100) : null };
+  }).sort((a, b) => (b.fillPct ?? -1) - (a.fillPct ?? -1));
+  return { batches: rows, fullBatches: rows.filter((r) => r.full).length,
+    totalWaiting: rows.reduce((s, r) => s + r.waiting, 0) };
+}
+export function joinWaitlist(db: Db, opts: {
+  instituteId: string; batchId: string; studentId?: string; enquiryId?: string;
+  name?: string; phone?: string; joinedOn?: string; notes?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  let name = String(opts.name ?? '').trim(), phone = String(opts.phone ?? '').trim();
+  if (opts.studentId) {
+    const student = fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+    name = name || String(student.name ?? ''); phone = phone || String(student.phone ?? '');
+    const existing = scopedRows(db, 'waitlist', instituteId,
+      "batch_id=? AND student_id=? AND status IN ('Waiting','Offered')",
+      [opts.batchId, opts.studentId])[0];
+    if (existing) return { ...existing, duplicate: true };
+    if (activeEnrollments(db, instituteId, 'student_id=? AND batch_id=?',
+      [opts.studentId, opts.batchId]).length) {
+      fail('ALREADY_ENROLLED', 'Student is already actively enrolled in this batch');
+    }
+  }
+  if (opts.enquiryId) {
+    const enquiry = fetchScoped(db, 'enquiries', instituteId, opts.enquiryId, 'Enquiry');
+    name = name || String(enquiry.name ?? ''); phone = phone || String(enquiry.phone ?? '');
+  }
+  if (!name && !opts.studentId && !opts.enquiryId) fail('VALIDATION', 'Waitlist needs a student, enquiry or name');
+  const queue = scopedRows(db, 'waitlist', instituteId,
+    "batch_id=? AND status IN ('Waiting','Offered')", [opts.batchId]);
+  const position = queue.reduce((m, r) => Math.max(m, Number(r.position ?? 0)), 0) + 1;
+  const id = insertRow(db, 'waitlist', instituteId, { student_id: opts.studentId ?? null,
+    enquiry_id: opts.enquiryId ?? null, name: name || null, phone: phone || null,
+    batch_id: opts.batchId, position, joined_on: opts.joinedOn ?? todayLocal(),
+    status: 'Waiting', notes: opts.notes ?? null });
+  return { id, batchId: opts.batchId, batchName: batch.name ?? null, position, status: 'Waiting' };
+}
+export function expireWaitlistOffers(db: Db, opts: { instituteId: string; asOf?: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'asOf') : todayLocal();
+  const expired = scopedRows(db, 'waitlist', instituteId, "status='Offered'")
+    .filter((r) => r.offer_expires_on && String(r.offer_expires_on).slice(0, 10) < asOf);
+  for (const r of expired) updateRow(db, 'waitlist', String(r.id), { status: 'Expired' });
+  return { asOf, expired: expired.length, ids: expired.map((r) => String(r.id)) };
+}
+export function promoteWaitlist(db: Db, opts: {
+  instituteId: string; batchId: string; waitlistId?: string; offerDays?: number; date?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  expireWaitlistOffers(db, { instituteId, asOf: opts.date ?? todayLocal() });
+  assertCapacity(db, instituteId, batch, 1);
+  const queue = scopedRows(db, 'waitlist', instituteId,
+    "batch_id=? AND status IN ('Waiting','Offered')", [opts.batchId])
+    .sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0)
+      || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+  const entry: Row | undefined = opts.waitlistId
+    ? queue.find((r) => String(r.id) === String(opts.waitlistId))
+    : queue[0];
+  if (!entry) fail('WAITLIST_EMPTY', 'No waiting student to promote for this batch');
+  const entryRow = entry as Row;
+  const date = opts.date ? assertDate(opts.date, 'date') : todayLocal();
+  if (!entryRow.student_id) {
+    const expires = addDays(date, Math.max(Number(opts.offerDays ?? 3), 1));
+    updateRow(db, 'waitlist', String(entryRow.id), { status: 'Offered', offer_expires_on: expires });
+    return { promoted: false, offered: true, waitlistId: String(entryRow.id),
+      name: entryRow.name ?? null, phone: entryRow.phone ?? null, offerExpiresOn: expires,
+      message: 'Seat offered — create the student record, then promote again' };
+  }
+  return tx(db, () => {
+    let admissionId: string | null = null;
+    const prior = scopedRows(db, 'enrollments', instituteId, 'student_id=?', [String(entryRow.student_id)])
+      .find((e) => e.admission_id);
+    if (prior) admissionId = String(prior.admission_id);
+    else {
+      const taken = new Set(scopedRows(db, 'enrollments', instituteId)
+        .map((e) => String(e.admission_id ?? '')));
+      let n = taken.size + 1;
+      while (taken.has(`ADM-${String(n).padStart(4, '0')}`)) n++;
+      admissionId = `ADM-${String(n).padStart(4, '0')}`;
+    }
+    const student = fetchScoped(db, 'students', instituteId, String(entryRow.student_id), 'Student');
+    const enrollmentId = insertRow(db, 'enrollments', instituteId, {
+      student_id: entryRow.student_id, course_id: batch.course_id ?? null, batch_id: opts.batchId,
+      session_id: batch.session_id ?? null, admission_id: admissionId,
+      roll: student.roll ?? null, enrolled_on: date, discount_pct: 0, status: 'Active' });
+    updateRow(db, 'waitlist', String(entryRow.id), { status: 'Admitted' });
+    return { promoted: true, offered: false, waitlistId: String(entryRow.id),
+      studentId: String(entryRow.student_id), enrollmentId, admissionId };
+  });
+}
+
+// --- 7. Homework / class diary + 22. syllabus coverage ---------------------
+export function upsertClassDiary(db: Db, opts: {
+  instituteId: string; batchId: string; date: string; subjectId?: string;
+  teacherId?: string; chapterId?: string; topicTaught?: string; homework?: string;
+  homeworkDue?: string; nextTopic?: string; remarks?: string; forceNew?: boolean;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  const date = assertDate(opts.date, 'diary date');
+  const data = { batch_id: opts.batchId, date, subject_id: opts.subjectId ?? null,
+    teacher_id: opts.teacherId ?? null, chapter_id: opts.chapterId ?? null,
+    topic_taught: opts.topicTaught ?? null, homework: opts.homework ?? null,
+    homework_due: opts.homeworkDue ?? null, next_topic: opts.nextTopic ?? null,
+    remarks: opts.remarks ?? null };
+  const existing = scopedRows(db, 'class_diary', instituteId, 'batch_id=? AND date=?',
+    [opts.batchId, date]).filter((r) => String(r.subject_id ?? '') === String(opts.subjectId ?? ''));
+  if (existing.length && !opts.forceNew) {
+    updateRow(db, 'class_diary', String(existing[0].id), data);
+    return { id: String(existing[0].id), ...data, duplicate: true,
+      warning: 'A diary entry already existed for this batch/date/subject — it was updated, not duplicated' };
+  }
+  const id = insertRow(db, 'class_diary', instituteId, data);
+  return { id, ...data, duplicate: false, warning: null };
+}
+export function classDiaryWeek(db: Db, opts: {
+  instituteId: string; batchId: string; from: string; to: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  const subjects = nameMap(db, 'subjects', instituteId);
+  const chapters = nameMap(db, 'chapters', instituteId);
+  const teachers = nameMap(db, 'teachers', instituteId);
+  const entries = scopedRows(db, 'class_diary', instituteId,
+    'batch_id=? AND date>=? AND date<=?', [opts.batchId, assertDate(opts.from, 'from'), assertDate(opts.to, 'to')])
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map((r): Row => ({ ...r, subject_name: subjects.get(String(r.subject_id)) ?? null,
+      chapter_name: chapters.get(String(r.chapter_id)) ?? null,
+      teacher_name: teachers.get(String(r.teacher_id)) ?? null }));
+  return { batch, from: opts.from, to: opts.to, entries,
+    homeworkSet: entries.filter((e) => String(e.homework ?? '').trim()).length };
+}
+export function syllabusCoverage(db: Db, opts: {
+  instituteId: string; batchId: string; subjectId?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  const diary = scopedRows(db, 'class_diary', instituteId, 'batch_id=?', [opts.batchId]);
+  const subjectIds = opts.subjectId ? [opts.subjectId]
+    : [...new Set([batch.subject_id, ...diary.map((d) => d.subject_id)].filter(Boolean).map(String))];
+  const subjects = nameMap(db, 'subjects', instituteId);
+  const bySubject = subjectIds.map((subjectId) => {
+    const chapters = scopedRows(db, 'chapters', instituteId, 'subject_id=?', [subjectId])
+      .sort((a, b) => Number(a.sort ?? 0) - Number(b.sort ?? 0));
+    const coveredIds = new Set(diary
+      .filter((d) => String(d.subject_id ?? subjectId) === subjectId && d.chapter_id)
+      .map((d) => String(d.chapter_id)));
+    const covered = chapters.filter((c) => coveredIds.has(String(c.id)));
+    const remaining = chapters.filter((c) => !coveredIds.has(String(c.id)));
+    return { subjectId, subjectName: subjects.get(subjectId) ?? null,
+      totalChapters: chapters.length, coveredChapters: covered.length,
+      coveragePct: chapters.length ? round2((covered.length / chapters.length) * 100) : null,
+      covered: covered.map((c) => ({ id: String(c.id), name: c.name })),
+      remaining: remaining.map((c) => ({ id: String(c.id), name: c.name })),
+      diaryEntries: diary.filter((d) => String(d.subject_id ?? '') === subjectId).length };
+  });
+  const total = bySubject.reduce((s, x) => s + x.totalChapters, 0);
+  const coveredTotal = bySubject.reduce((s, x) => s + x.coveredChapters, 0);
+  return { batch, subjects: bySubject, totalChapters: total, coveredChapters: coveredTotal,
+    coveragePct: total ? round2((coveredTotal / total) * 100) : null,
+    diaryEntries: diary.length };
+}
+
+// --- 9. Absence streaks / at-risk ------------------------------------------
+export function absenceStreaks(db: Db, opts: {
+  instituteId: string; batchId?: string; minStreak?: number;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const minStreak = Math.max(Number(opts.minStreak ?? 3), 1);
+  const rows = scopedRows(db, 'attendance', instituteId, "person_type='Student'")
+    .filter((r) => !opts.batchId || String(r.batch_id ?? '') === String(opts.batchId))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const byStudent = new Map<string, Row[]>();
+  for (const r of rows) {
+    const k = String(r.person_id);
+    if (!byStudent.has(k)) byStudent.set(k, []);
+    byStudent.get(k)!.push(r);
+  }
+  const students = new Map(scopedRows(db, 'students', instituteId).map((s) => [String(s.id), s]));
+  const batchNames = nameMap(db, 'batches', instituteId);
+  const atRisk: Row[] = [];
+  for (const [studentId, records] of byStudent) {
+    // Streak counts consecutive class-day records, not calendar days, so
+    // weekends/holidays with no class never break or inflate a streak.
+    let streak = 0;
+    for (let i = records.length - 1; i >= 0; i--) {
+      if (String(records[i].status) === 'Absent') streak++; else break;
+    }
+    if (streak < minStreak) continue;
+    const student = students.get(studentId);
+    if (!student || String(student.status) === 'Archived') continue;
+    const lastPresent = [...records].reverse()
+      .find((r) => ['Present', 'Late'].includes(String(r.status)));
+    atRisk.push({ studentId, studentName: student.name ?? null, roll: student.roll ?? null,
+      guardianPhone: student.guardian_phone ?? student.phone ?? null,
+      batchId: records[records.length - 1].batch_id ?? null,
+      batchName: batchNames.get(String(records[records.length - 1].batch_id)) ?? null,
+      streak, absentTotal: records.filter((r) => r.status === 'Absent').length,
+      lastPresentDate: lastPresent?.date ?? null,
+      lastAbsentDate: records[records.length - 1].date ?? null });
+  }
+  atRisk.sort((a, b) => b.streak - a.streak);
+  let atRiskByMarks: Row[] = [];
+  try { atRiskByMarks = cohortPerformance(db, { instituteId, batchId: opts.batchId ?? null }).atRisk; }
+  catch { atRiskByMarks = []; }
+  return { minStreak, students: atRisk, count: atRisk.length, atRiskByMarks };
+}
+
+// --- 8. Teacher substitution planner ---------------------------------------
+function teacherBusyAt(db: Db, instituteId: string, teacherId: string,
+  date: string, start: number, end: number, excludeRoutineId?: string): string | null {
+  const leave = scopedRows(db, 'leave_records', instituteId,
+    "person_type='Teacher' AND person_id=? AND status='Approved'", [teacherId])
+    .filter((l) => String(l.from_date ?? '') <= date && String(l.to_date ?? '') >= date);
+  if (leave.length) return 'On approved leave';
+  const weekday = weekdayOf(date);
+  const clash = scopedRows(db, 'routines', instituteId, 'teacher_id=?', [teacherId])
+    .filter((r) => String(r.id) !== String(excludeRoutineId ?? '')
+      && String(r.status ?? 'Scheduled') === 'Scheduled'
+      && (String(r.date_override ?? '').slice(0, 10) === date
+        || (!r.date_override && String(r.day) === weekday)))
+    .some((r) => {
+      const s = timeToMinutes(r.start_time), e = timeToMinutes(r.end_time);
+      return s !== null && e !== null && timesOverlap(start, end, s, e);
+    });
+  if (clash) return 'Teaching another class at that time';
+  const subClash = scopedRows(db, 'substitutions', instituteId,
+    "substitute_teacher_id=? AND date=? AND status IN ('Planned','Confirmed')", [teacherId, date])
+    .some((r) => {
+      const s = timeToMinutes(r.start_time), e = timeToMinutes(r.end_time);
+      return s === null || e === null || timesOverlap(start, end, s, e);
+    });
+  if (subClash) return 'Already substituting at that time';
+  return null;
+}
+export function substitutionCandidates(db: Db, opts: {
+  instituteId: string; date: string; routineId?: string;
+  startTime?: string; endTime?: string; subjectId?: string; batchId?: string;
+  absentTeacherId?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const date = assertDate(opts.date, 'substitution date');
+  const routine = opts.routineId
+    ? fetchScoped(db, 'routines', instituteId, opts.routineId, 'Routine') : null;
+  const startTime = opts.startTime ?? routine?.start_time ?? '16:00';
+  const endTime = opts.endTime ?? routine?.end_time ?? '17:30';
+  const start = timeToMinutes(startTime), end = timeToMinutes(endTime);
+  if (start === null || end === null || end <= start) fail('INVALID_TIME', 'Substitution needs a valid start/end time');
+  const subjectId = opts.subjectId ?? routine?.subject_id ?? null;
+  const batchId = opts.batchId ?? routine?.batch_id ?? null;
+  const absentTeacherId = opts.absentTeacherId ?? routine?.teacher_id ?? null;
+  const subjectName = subjectId
+    ? String(scopedRows(db, 'subjects', instituteId, 'id=?', [String(subjectId)])[0]?.name ?? '') : '';
+  const batch = batchId ? scopedRows(db, 'batches', instituteId, 'id=?', [String(batchId)])[0] : null;
+  const routines = scopedRows(db, 'routines', instituteId)
+    .filter((r) => String(r.status ?? 'Scheduled') === 'Scheduled');
+  const workload = new Map<string, number>();
+  const teachesSubject = new Set<string>();
+  for (const r of routines) {
+    const s = timeToMinutes(r.start_time), e = timeToMinutes(r.end_time);
+    if (r.teacher_id && s !== null && e !== null && e > s) {
+      workload.set(String(r.teacher_id), (workload.get(String(r.teacher_id)) ?? 0) + (e - s));
+    }
+    if (subjectId && String(r.subject_id) === String(subjectId) && r.teacher_id) {
+      teachesSubject.add(String(r.teacher_id));
+    }
+  }
+  const candidates: Row[] = [], unavailable: Row[] = [];
+  for (const t of scopedRows(db, 'teachers', instituteId)) {
+    if (String(t.status ?? 'Active') === 'Inactive') continue;
+    if (absentTeacherId && String(t.id) === String(absentTeacherId)) continue;
+    const busy = teacherBusyAt(db, instituteId, String(t.id), date, start as number, end as number, opts.routineId);
+    const subjectMatch = teachesSubject.has(String(t.id))
+      || (subjectName && String(t.specialization ?? '').toLowerCase().includes(subjectName.toLowerCase()));
+    const assistant = batch && String(batch.assistant_id ?? '') === String(t.id);
+    const entry = { teacherId: String(t.id), teacherName: t.name ?? null,
+      specialization: t.specialization ?? null, subjectMatch: !!subjectMatch,
+      batchAssistant: !!assistant, weeklyMinutes: workload.get(String(t.id)) ?? 0,
+      reason: busy ?? (subjectMatch ? 'Teaches this subject'
+        : assistant ? 'Assistant teacher of this batch' : 'Free at that time') };
+    if (busy) unavailable.push(entry); else candidates.push(entry);
+  }
+  candidates.sort((a, b) => Number(b.subjectMatch) - Number(a.subjectMatch)
+    || Number(b.batchAssistant) - Number(a.batchAssistant)
+    || a.weeklyMinutes - b.weeklyMinutes);
+  return { date, startTime, endTime, subjectId, batchId, absentTeacherId,
+    routine, candidates, unavailable };
+}
+export function assignSubstitution(db: Db, opts: {
+  instituteId: string; date: string; routineId?: string; batchId?: string;
+  subjectId?: string; absentTeacherId: string; substituteTeacherId: string;
+  startTime?: string; endTime?: string; status?: string; notes?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const date = assertDate(opts.date, 'substitution date');
+  if (String(opts.absentTeacherId) === String(opts.substituteTeacherId)) {
+    fail('VALIDATION', 'Substitute must be a different teacher');
+  }
+  const routine = opts.routineId
+    ? fetchScoped(db, 'routines', instituteId, opts.routineId, 'Routine') : null;
+  const startTime = opts.startTime ?? routine?.start_time ?? null;
+  const endTime = opts.endTime ?? routine?.end_time ?? null;
+  const start = timeToMinutes(startTime), end = timeToMinutes(endTime);
+  if (start !== null && end !== null) {
+    const busy = teacherBusyAt(db, instituteId, String(opts.substituteTeacherId),
+      date, start, end, opts.routineId);
+    if (busy) fail('SUBSTITUTION_CONFLICT', `Substitute unavailable: ${busy}`);
+  }
+  const id = insertRow(db, 'substitutions', instituteId, { date,
+    routine_id: opts.routineId ?? null, batch_id: opts.batchId ?? routine?.batch_id ?? null,
+    subject_id: opts.subjectId ?? routine?.subject_id ?? null,
+    absent_teacher_id: opts.absentTeacherId, substitute_teacher_id: opts.substituteTeacherId,
+    start_time: startTime, end_time: endTime,
+    status: opts.status ?? 'Confirmed', notes: opts.notes ?? null });
+  return { id, date, substituteTeacherId: opts.substituteTeacherId,
+    payrollNote: 'Confirmed substituted classes count for the substitute in Per Class payroll' };
+}
+export function substitutionsForDate(db: Db, opts: { instituteId: string; date?: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const date = opts.date ? assertDate(opts.date, 'date') : todayLocal();
+  const teachers = nameMap(db, 'teachers', instituteId);
+  const batches = nameMap(db, 'batches', instituteId);
+  const subjects = nameMap(db, 'subjects', instituteId);
+  const rows = scopedRows(db, 'substitutions', instituteId, 'date=?', [date])
+    .map((r) => ({ ...r, absent_teacher_name: teachers.get(String(r.absent_teacher_id)) ?? null,
+      substitute_teacher_name: teachers.get(String(r.substitute_teacher_id)) ?? null,
+      batch_name: batches.get(String(r.batch_id)) ?? null,
+      subject_name: subjects.get(String(r.subject_id)) ?? null }));
+  return { date, substitutions: rows, count: rows.length };
+}
+export function substitutionClassCount(db: Db, opts: {
+  instituteId: string; teacherId: string; period: string;
+}): { teacherId: string; period: string; classes: number } {
+  const instituteId = requireInstitute(opts.instituteId);
+  const classes = scopedRows(db, 'substitutions', instituteId,
+    "substitute_teacher_id=? AND status IN ('Confirmed','Completed')", [opts.teacherId])
+    .filter((r) => String(r.date ?? '').slice(0, 7) === opts.period).length;
+  return { teacherId: opts.teacherId, period: opts.period, classes };
+}
+
+// --- 12. Guardian meetings --------------------------------------------------
+export function generateMeetingSlots(db: Db, opts: {
+  instituteId: string; meetingId: string; studentIds?: string[];
+  startTime?: string; minutesPer?: number;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const meeting = fetchScoped(db, 'meetings', instituteId, opts.meetingId, 'Meeting');
+  let studentIds = opts.studentIds ?? [];
+  if (!studentIds.length && meeting.batch_id) {
+    studentIds = activeEnrollments(db, instituteId, 'batch_id=?', [String(meeting.batch_id)])
+      .map((e) => String(e.student_id));
+  }
+  if (!studentIds.length) fail('VALIDATION', 'No students for meeting slots (pick a batch or students)');
+  const start = timeToMinutes(opts.startTime ?? meeting.start_time ?? '16:00');
+  if (start === null) fail('INVALID_TIME', 'Meeting start time must be HH:MM');
+  const minutesPer = Math.max(Math.trunc(Number(opts.minutesPer ?? 10)), 1);
+  const existing = new Set(scopedRows(db, 'meeting_slots', instituteId, 'meeting_id=?',
+    [opts.meetingId]).map((r) => String(r.student_id)));
+  const guardians = new Map(scopedRows(db, 'guardians', instituteId).map((g) => [String(g.id), g]));
+  const created: Row[] = []; let skipped = 0; let cursor = start as number;
+  for (const studentId of studentIds) {
+    if (existing.has(String(studentId))) { skipped++; continue; }
+    const student = fetchScoped(db, 'students', instituteId, String(studentId), 'Student');
+    const guardian = student.guardian_id ? guardians.get(String(student.guardian_id)) : null;
+    const slotTime = minutesToTime(cursor); cursor += minutesPer;
+    const id = insertRow(db, 'meeting_slots', instituteId, { meeting_id: opts.meetingId,
+      student_id: studentId, guardian_id: student.guardian_id ?? null,
+      guardian_name: guardian?.name ?? null,
+      guardian_phone: student.guardian_phone ?? guardian?.phone ?? null,
+      slot_time: slotTime, status: 'Invited' });
+    created.push({ id, studentId: String(studentId), studentName: student.name ?? null,
+      guardianPhone: student.guardian_phone ?? guardian?.phone ?? null, slotTime });
+  }
+  return { meeting, created, createdCount: created.length, skippedExisting: skipped,
+    minutesPer, endsAt: minutesToTime(cursor) };
+}
+export function meetingSummary(db: Db, opts: { instituteId: string; meetingId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const meeting = fetchScoped(db, 'meetings', instituteId, opts.meetingId, 'Meeting');
+  const students = nameMap(db, 'students', instituteId);
+  const slots = scopedRows(db, 'meeting_slots', instituteId, 'meeting_id=?', [opts.meetingId])
+    .sort((a, b) => String(a.slot_time ?? '').localeCompare(String(b.slot_time ?? '')))
+    .map((r): Row => ({ ...r, student_name: students.get(String(r.student_id)) ?? null }));
+  const counts: Record<string, number> = {};
+  for (const s of slots) counts[String(s.status ?? 'Invited')] = (counts[String(s.status ?? 'Invited')] ?? 0) + 1;
+  return { meeting, slots, counts, total: slots.length,
+    attendedPct: slots.length ? round2(((counts.Attended ?? 0) / slots.length) * 100) : null };
+}
+
+// --- 13. Online-class link records -----------------------------------------
+export function checkOnlineClassLink(link: unknown): { ok: boolean; warning: string | null } {
+  const s = String(link ?? '').trim();
+  if (!s) return { ok: false, warning: 'No link recorded yet' };
+  if (/^https?:\/\/\S+$/i.test(s)) return { ok: true, warning: null };
+  return { ok: false, warning: 'Link does not look like a web address — saved as recorded, please check it' };
+}
+export function onlineClassSheet(db: Db, opts: {
+  instituteId: string; batchId?: string; from?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const from = opts.from ? assertDate(opts.from, 'from') : todayLocal();
+  const batches = nameMap(db, 'batches', instituteId);
+  const subjects = nameMap(db, 'subjects', instituteId);
+  const teachers = nameMap(db, 'teachers', instituteId);
+  const rows = scopedRows(db, 'online_classes', instituteId)
+    .filter((r) => (!opts.batchId || String(r.batch_id ?? '') === String(opts.batchId))
+      && String(r.status ?? 'Scheduled') !== 'Cancelled'
+      && (!r.scheduled_date || String(r.scheduled_date).slice(0, 10) >= from))
+    .sort((a, b) => `${a.scheduled_date ?? ''} ${a.scheduled_time ?? ''}`
+      .localeCompare(`${b.scheduled_date ?? ''} ${b.scheduled_time ?? ''}`))
+    .map((r) => ({ ...r, batch_name: batches.get(String(r.batch_id)) ?? null,
+      subject_name: subjects.get(String(r.subject_id)) ?? null,
+      teacher_name: teachers.get(String(r.teacher_id)) ?? null,
+      linkCheck: checkOnlineClassLink(r.link) }));
+  return { from, classes: rows, count: rows.length,
+    note: 'Link records only — classes run on the platform named in each record' };
+}
+
+// --- 16. Per-question / chapter weak-topic analysis ------------------------
+export function itemAnalysis(db: Db, opts: { instituteId: string; testId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const test = fetchScoped(db, 'mcq_tests', instituteId, opts.testId, 'MCQ test');
+  const questionIds = parseJsonArray(test.question_ids).map(String);
+  const questions = loadQuestionsByIds(db, instituteId, questionIds);
+  const attempts = scopedRows(db, 'mcq_attempts', instituteId,
+    "test_id=? AND status='Submitted'", [opts.testId]);
+  const chapterNames = nameMap(db, 'chapters', instituteId);
+  const perQuestion = questions.map((q, qi) => {
+    const options = parseOptions(q.options);
+    const correctIndex = resolveAnswerIndex(q.answer, options);
+    let correct = 0, wrong = 0, unanswered = 0;
+    const wrongChoices = new Map<number, number>();
+    for (const a of attempts) {
+      const stored = parseJsonObject(a.answers);
+      const responses = parseJsonObject(stored.responses ?? stored.answers ?? stored);
+      const raw = responses[String(q.id)];
+      const selected = raw === null || raw === undefined || raw === '' ? null
+        : typeof raw === 'number' ? raw : resolveAnswerIndex(raw, options);
+      if (selected === null || selected < 0) unanswered++;
+      else if (selected === correctIndex) correct++;
+      else { wrong++; wrongChoices.set(selected, (wrongChoices.get(selected) ?? 0) + 1); }
+    }
+    const topWrong = [...wrongChoices.entries()].sort((a, b) => b[1] - a[1])[0];
+    return { questionId: String(q.id), position: qi + 1, question: q.question ?? null,
+      chapterId: q.chapter_id ?? null,
+      chapterName: chapterNames.get(String(q.chapter_id)) ?? null,
+      attempts: attempts.length, correct, wrong, unanswered,
+      correctPct: attempts.length ? round2((correct / attempts.length) * 100) : null,
+      mostChosenWrong: topWrong ? { index: topWrong[0], letter: answerLetter(topWrong[0]),
+        option: options[topWrong[0]] ?? null, count: topWrong[1] } : null };
+  });
+  const chapterAgg = new Map<string, Row>();
+  for (const q of perQuestion) {
+    const key = String(q.chapterId ?? '(none)');
+    const cur = chapterAgg.get(key) ?? { chapterId: q.chapterId,
+      chapterName: q.chapterName, questions: 0, correct: 0, wrong: 0, unanswered: 0 };
+    cur.questions++; cur.correct += q.correct; cur.wrong += q.wrong; cur.unanswered += q.unanswered;
+    chapterAgg.set(key, cur);
+  }
+  const chapters = [...chapterAgg.values()].map((c) => ({ ...c,
+    accuracyPct: pctOf(c.correct, c.correct + c.wrong) }))
+    .sort((a, b) => (a.accuracyPct ?? 101) - (b.accuracyPct ?? 101));
+  return { test, attempts: attempts.length, questions: perQuestion, chapters,
+    weakChapters: chapters.filter((c) => c.accuracyPct !== null && c.accuracyPct < 50) };
+}
+
+// --- 18. Alumni -------------------------------------------------------------
+export function convertToAlumni(db: Db, opts: {
+  instituteId: string; studentId: string; completionYear?: number;
+  resultAchieved?: string; institutionNow?: string; designation?: string;
+  phone?: string; consentPublish?: boolean; successStory?: boolean; notes?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const student = fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const existing = scopedRows(db, 'alumni', instituteId, 'student_id=?', [opts.studentId])[0];
+  const data = { student_id: opts.studentId,
+    completion_year: opts.completionYear ?? new Date().getFullYear(),
+    result_achieved: opts.resultAchieved ?? null,
+    institution_now: opts.institutionNow ?? null, designation: opts.designation ?? null,
+    phone: opts.phone ?? student.phone ?? null,
+    consent_publish: opts.consentPublish ? 1 : 0,
+    success_story: opts.successStory ? 1 : 0, status: 'Active', notes: opts.notes ?? null };
+  return tx(db, () => {
+    const id = existing
+      ? (updateRow(db, 'alumni', String(existing.id), data), String(existing.id))
+      : insertRow(db, 'alumni', instituteId, data);
+    if (String(student.status) !== 'Alumni') {
+      updateRow(db, 'students', opts.studentId, { status: 'Alumni',
+        notes: appendNote(student.notes, `[${todayLocal()}] Converted to alumni record`) });
+    }
+    return { id, ...data, studentName: student.name ?? null };
+  });
+}
+export function alumniList(db: Db, opts: {
+  instituteId: string; consentOnly?: boolean; successOnly?: boolean;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const students = nameMap(db, 'students', instituteId);
+  const rows = scopedRows(db, 'alumni', instituteId)
+    .filter((r) => (!opts.consentOnly || Number(r.consent_publish) === 1)
+      && (!opts.successOnly || Number(r.success_story) === 1))
+    .map((r): Row => ({ ...r, student_name: students.get(String(r.student_id)) ?? null }));
+  return { alumni: rows, count: rows.length,
+    publishable: rows.filter((r) => Number(r.consent_publish) === 1).length };
+}
+
+// --- 25. Enquiry funnel analytics ------------------------------------------
+export function enquiryFunnel(db: Db, opts: {
+  instituteId: string; from?: string; to?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const from = opts.from ? assertDate(opts.from, 'from') : null;
+  const to = opts.to ? assertDate(opts.to, 'to') : null;
+  const rows = scopedRows(db, 'enquiries', instituteId).filter((r) => {
+    const d = String(r.enquiry_date ?? r.created_at ?? '').slice(0, 10);
+    return (!from || d >= from) && (!to || d <= to);
+  });
+  const courseNames = nameMap(db, 'courses', instituteId);
+  const group = (keyOf: (r: Row) => string, labelOf?: (k: string) => string | null) => {
+    const map = new Map<string, Row>();
+    for (const r of rows) {
+      const k = keyOf(r);
+      const cur = map.get(k) ?? { key: k, label: labelOf ? labelOf(k) : k,
+        total: 0, confirmed: 0, lost: 0, open: 0 };
+      cur.total++;
+      if (r.status === 'Admission Confirmed') cur.confirmed++;
+      else if (['Lost', 'Not Interested'].includes(String(r.status))) cur.lost++;
+      else cur.open++;
+      map.set(k, cur);
+    }
+    return [...map.values()].map((g): Row => ({ ...g,
+      conversionPct: g.total ? round2((g.confirmed / g.total) * 100) : null }))
+      .sort((a, b) => b.total - a.total);
+  };
+  const today = todayLocal();
+  const overdue = rows.filter((r) => r.followup_date
+    && String(r.followup_date).slice(0, 10) < today
+    && !['Admission Confirmed', 'Lost', 'Not Interested'].includes(String(r.status)));
+  const confirmed = rows.filter((r) => r.status === 'Admission Confirmed').length;
+  return { from, to, total: rows.length, confirmed,
+    conversionPct: rows.length ? round2((confirmed / rows.length) * 100) : null,
+    bySource: group((r) => String(r.source ?? 'Other')),
+    byStatus: group((r) => String(r.status ?? 'New')),
+    byCourse: group((r) => String(r.course_id ?? '(none)'),
+      (k) => courseNames.get(k) ?? null),
+    overdueFollowups: overdue.length,
+    overdue: overdue.map((r) => ({ id: r.id, name: r.name, phone: r.phone,
+      followupDate: r.followup_date, status: r.status })) };
+}
+
+// --- 19. Assets + consumable stock -----------------------------------------
+export function assetSummary(db: Db, opts: { instituteId: string; asOf?: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'asOf') : todayLocal();
+  const assets = scopedRows(db, 'assets', instituteId);
+  const byStatus: Record<string, number> = {};
+  for (const a of assets) byStatus[String(a.status ?? 'In Use')] = (byStatus[String(a.status ?? 'In Use')] ?? 0) + 1;
+  const warrantySoon = assets.filter((a) => a.warranty_end
+    && String(a.warranty_end).slice(0, 10) >= asOf
+    && daysBetweenDates(asOf, String(a.warranty_end).slice(0, 10)) <= 90);
+  return { total: assets.length, byStatus,
+    totalPurchaseCost: assets.reduce((s, a) => s + Number(a.purchase_cost ?? 0), 0),
+    warrantyExpiringSoon: warrantySoon, assets };
+}
+export function stockBalances(db: Db, opts: { instituteId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const moves = scopedRows(db, 'stock_moves', instituteId);
+  const items = scopedRows(db, 'stock_items', instituteId).map((item) => {
+    const balance = moves.filter((m) => String(m.item_id) === String(item.id))
+      .reduce((s, m) => s + (m.kind === 'Stock Out' ? -Number(m.quantity ?? 0)
+        : Number(m.quantity ?? 0)), 0);
+    const lowLevel = Number(item.low_stock_level ?? 0);
+    return { ...item, balance, lowStock: lowLevel > 0 && balance <= lowLevel };
+  });
+  return { items, lowStock: items.filter((i) => i.lowStock),
+    lowStockCount: items.filter((i) => i.lowStock).length };
+}
+export function recordStockMove(db: Db, opts: {
+  instituteId: string; itemId: string; kind: string; quantity: number;
+  date?: string; reason?: string; staffName?: string; force?: boolean;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'stock_items', instituteId, opts.itemId, 'Stock item');
+  if (!['Stock In', 'Stock Out', 'Adjustment'].includes(opts.kind)) {
+    fail('VALIDATION', 'Stock movement kind must be Stock In, Stock Out or Adjustment');
+  }
+  const quantity = Number(opts.quantity);
+  if (!Number.isFinite(quantity) || quantity === 0
+    || (opts.kind !== 'Adjustment' && quantity < 0)) {
+    fail('VALIDATION', 'Quantity must be positive (Adjustment may be negative)');
+  }
+  const current = stockBalances(db, { instituteId }).items
+    .find((i: Row) => String(i.id) === String(opts.itemId))?.balance ?? 0;
+  const delta = opts.kind === 'Stock Out' ? -quantity : quantity;
+  if (current + delta < 0 && !opts.force) {
+    fail('STOCK_NEGATIVE', `Only ${current} in stock — cannot issue ${quantity}`);
+  }
+  const id = insertRow(db, 'stock_moves', instituteId, { item_id: opts.itemId,
+    date: opts.date ?? todayLocal(), kind: opts.kind, quantity,
+    reason: opts.reason ?? null, staff_name: opts.staffName ?? null });
+  return { id, itemId: opts.itemId, balanceBefore: current, balance: current + delta };
+}
+
+// --- 20. Transport records (no GPS claim) ----------------------------------
+export function transportCapacity(db: Db, opts: { instituteId: string; routeId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const route = fetchScoped(db, 'transport_routes', instituteId, opts.routeId, 'Transport route');
+  const vehicle = route.vehicle_id
+    ? scopedRows(db, 'vehicles', instituteId, 'id=?', [String(route.vehicle_id)])[0] : null;
+  const assigned = scopedRows(db, 'transport_assignments', instituteId,
+    "route_id=? AND status='Active'", [opts.routeId]).length;
+  const capacity = Number(vehicle?.capacity ?? 0);
+  return { route, vehicle, assigned, capacity,
+    seatsFree: capacity > 0 ? Math.max(capacity - assigned, 0) : null,
+    full: capacity > 0 && assigned >= capacity,
+    warning: capacity > 0 && assigned >= capacity ? 'Vehicle is full on this route' : null };
+}
+export function assignTransport(db: Db, opts: {
+  instituteId: string; studentId: string; routeId: string;
+  pickupPoint?: string; startDate?: string; force?: boolean;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const cap = transportCapacity(db, { instituteId, routeId: opts.routeId });
+  const existing = scopedRows(db, 'transport_assignments', instituteId,
+    "student_id=? AND route_id=? AND status='Active'", [opts.studentId, opts.routeId])[0];
+  if (existing) return { ...existing, duplicate: true, warning: cap.warning };
+  if (cap.full && !opts.force) fail('TRANSPORT_FULL', 'Vehicle is full on this route');
+  const id = insertRow(db, 'transport_assignments', instituteId, {
+    student_id: opts.studentId, route_id: opts.routeId,
+    pickup_point: opts.pickupPoint ?? null, start_date: opts.startDate ?? todayLocal(),
+    status: 'Active' });
+  return { id, assigned: cap.assigned + 1, capacity: cap.capacity,
+    warning: cap.capacity > 0 && cap.assigned + 1 >= cap.capacity
+      ? 'Vehicle is now full on this route' : null };
+}
+
+// --- 21. Hostel records -----------------------------------------------------
+export function hostelOccupancy(db: Db, opts: { instituteId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const students = nameMap(db, 'students', instituteId);
+  const rooms: Row[] = scopedRows(db, 'hostel_rooms', instituteId).map((room): Row => {
+    const allocations = scopedRows(db, 'hostel_allocations', instituteId,
+      "room_id=? AND status='Active'", [String(room.id)])
+      .map((a) => ({ ...a, student_name: students.get(String(a.student_id)) ?? null }));
+    return { ...room, occupied: allocations.length,
+      freeBeds: Math.max(Number(room.beds ?? 0) - allocations.length, 0), allocations };
+  });
+  return { rooms, totalBeds: rooms.reduce((s, r) => s + Number(r.beds ?? 0), 0),
+    occupied: rooms.reduce((s, r) => s + r.occupied, 0) };
+}
+export function allocateHostelBed(db: Db, opts: {
+  instituteId: string; studentId: string; roomId: string; bedLabel: string;
+  fromDate?: string; toDate?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const room = fetchScoped(db, 'hostel_rooms', instituteId, opts.roomId, 'Hostel room');
+  const bed = String(opts.bedLabel ?? '').trim();
+  if (!bed) fail('VALIDATION', 'Bed label is required');
+  const active = scopedRows(db, 'hostel_allocations', instituteId,
+    "room_id=? AND status='Active'", [opts.roomId]);
+  if (active.some((a) => String(a.bed_label ?? '').trim().toLowerCase() === bed.toLowerCase())) {
+    fail('BED_OCCUPIED', `Bed ${bed} in this room is already allocated`);
+  }
+  if (active.some((a) => String(a.student_id) === String(opts.studentId))) {
+    fail('ALREADY_ALLOCATED', 'Student already has an active bed in this room');
+  }
+  if (Number(room.beds ?? 0) > 0 && active.length >= Number(room.beds)) {
+    fail('HOSTEL_FULL', 'All beds in this room are allocated');
+  }
+  const id = insertRow(db, 'hostel_allocations', instituteId, {
+    student_id: opts.studentId, room_id: opts.roomId, bed_label: bed,
+    from_date: opts.fromDate ?? todayLocal(), to_date: opts.toDate ?? null, status: 'Active' });
+  return { id, roomId: opts.roomId, bedLabel: bed, occupied: active.length + 1,
+    beds: Number(room.beds ?? 0) };
+}
+
+// --- 24. Complaints ---------------------------------------------------------
+export function overdueComplaints(db: Db, opts: { instituteId: string; asOf?: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'asOf') : todayLocal();
+  const rows = scopedRows(db, 'complaints', instituteId)
+    .filter((r) => ['Open', 'In Progress'].includes(String(r.status ?? 'Open')));
+  const overdue = rows.filter((r) => r.followup_date
+    && String(r.followup_date).slice(0, 10) < asOf);
+  return { asOf, open: rows.length, overdue: overdue.length, complaints: overdue };
+}
+
+// --- 26. Document vault checklist (local files only) ------------------------
+export const DEFAULT_DOCUMENT_KINDS = ['Photo', 'Birth Certificate', 'SSC Certificate',
+  'Transcript', 'Guardian NID'];
+export function ensureDocumentChecklist(db: Db, opts: {
+  instituteId: string; studentId: string; kinds?: string[];
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+  const kinds = opts.kinds?.length ? opts.kinds : DEFAULT_DOCUMENT_KINDS;
+  const existing = new Set(scopedRows(db, 'student_documents', instituteId,
+    'student_id=?', [opts.studentId]).map((r) => String(r.document_kind)));
+  let created = 0;
+  for (const kind of kinds) {
+    if (existing.has(kind)) continue;
+    insertRow(db, 'student_documents', instituteId,
+      { student_id: opts.studentId, document_kind: kind, status: 'Missing' });
+    created++;
+  }
+  return { created, ...documentCompleteness(db, opts) };
+}
+export function documentCompleteness(db: Db, opts: {
+  instituteId: string; studentId: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const docs = scopedRows(db, 'student_documents', instituteId, 'student_id=?', [opts.studentId]);
+  const received = docs.filter((d) => d.status === 'Received');
+  return { studentId: opts.studentId, documents: docs, total: docs.length,
+    received: received.length,
+    missing: docs.filter((d) => d.status === 'Missing').map((d) => String(d.document_kind)),
+    completePct: docs.length ? round2((received.length / docs.length) * 100) : null,
+    note: 'Checklist only — document files stay on the institute computer' };
+}
+
+// --- 27. Open model-test registration --------------------------------------
+export function registerModelTestStudent(db: Db, opts: {
+  instituteId: string; examId: string; studentId?: string; name?: string;
+  phone?: string; guardianPhone?: string; institution?: string; fee?: number;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const exam = fetchScoped(db, 'exams', instituteId, opts.examId, 'Exam');
+  return tx(db, () => {
+    let student: Row;
+    if (opts.studentId) {
+      student = fetchScoped(db, 'students', instituteId, opts.studentId, 'Student');
+    } else {
+      const name = String(opts.name ?? '').trim();
+      if (!name) fail('VALIDATION', 'Student name is required for model-test registration');
+      const phone = normalizePhone(opts.phone);
+      const existingStudent = phone
+        ? scopedRows(db, 'students', instituteId)
+          .find((s) => normalizePhone(s.phone) === phone
+            && normalizeName(s.name) === normalizeName(name))
+        : null;
+      if (existingStudent) student = existingStudent;
+      else {
+        const sid = insertRow(db, 'students', instituteId, { name,
+          phone: opts.phone ?? null, guardian_phone: opts.guardianPhone ?? null,
+          institution: opts.institution ?? null, status: 'Active', is_external: 1,
+          admission_date: todayLocal(),
+          notes: `External model-test registration for ${exam.name ?? opts.examId}` });
+        student = { id: sid, name, is_external: 1 };
+      }
+    }
+    const existing = scopedRows(db, 'model_test_registrations', instituteId,
+      "exam_id=? AND student_id=? AND status<>'Cancelled'", [opts.examId, String(student.id)])[0];
+    if (existing) return { ...existing, duplicate: true, student };
+    const taken = new Set(scopedRows(db, 'model_test_registrations', instituteId,
+      'exam_id=?', [opts.examId]).map((r) => String(r.roll ?? '')));
+    let n = taken.size + 1;
+    while (taken.has(`MT-${String(n).padStart(3, '0')}`)) n++;
+    const roll = `MT-${String(n).padStart(3, '0')}`;
+    const fee = Math.max(Math.trunc(Number(opts.fee ?? 0)), 0);
+    const id = insertRow(db, 'model_test_registrations', instituteId, {
+      exam_id: opts.examId, student_id: student.id,
+      name: student.name ?? opts.name ?? null, phone: opts.phone ?? student.phone ?? null,
+      guardian_phone: opts.guardianPhone ?? student.guardian_phone ?? null,
+      institution: opts.institution ?? student.institution ?? null,
+      roll, fee, status: 'Registered' });
+    return { id, examId: opts.examId, student, roll, fee, status: 'Registered',
+      admitCode: roll };
+  });
+}
+export function convertModelTestRegistration(db: Db, opts: {
+  instituteId: string; registrationId: string; batchId: string; date?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const reg = fetchScoped(db, 'model_test_registrations', instituteId,
+    opts.registrationId, 'Model-test registration');
+  if (reg.status === 'Converted' && reg.converted_enrollment_id) {
+    return { registrationId: opts.registrationId, enrollmentId: reg.converted_enrollment_id,
+      duplicate: true };
+  }
+  const batch = fetchScoped(db, 'batches', instituteId, opts.batchId, 'Batch');
+  assertCapacity(db, instituteId, batch, 1);
+  const date = opts.date ? assertDate(opts.date, 'date') : todayLocal();
+  return tx(db, () => {
+    // Same student row: marks/attempts from the model test are preserved.
+    const enrollmentId = insertRow(db, 'enrollments', instituteId, {
+      student_id: reg.student_id, course_id: batch.course_id ?? null, batch_id: opts.batchId,
+      session_id: batch.session_id ?? null, admission_id: null, roll: null,
+      enrolled_on: date, discount_pct: 0, status: 'Active' });
+    updateRow(db, 'students', String(reg.student_id), { is_external: 0, status: 'Active' });
+    updateRow(db, 'model_test_registrations', opts.registrationId,
+      { status: 'Converted', converted_enrollment_id: enrollmentId });
+    return { registrationId: opts.registrationId, studentId: String(reg.student_id),
+      enrollmentId, marksPreserved: true };
+  });
+}
+
+// --- 17. OMR-style bubble sheet data + fast entry grid ---------------------
+export function omrSheetData(db: Db, opts: { instituteId: string; testId: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const test = fetchScoped(db, 'mcq_tests', instituteId, opts.testId, 'MCQ test');
+  const questions = loadQuestionsByIds(db, instituteId,
+    parseJsonArray(test.question_ids).map(String));
+  return { test, questionCount: questions.length,
+    questions: questions.map((q, i) => ({ position: i + 1, questionId: String(q.id),
+      options: parseOptions(q.options).length || 4,
+      chapterId: q.chapter_id ?? null })),
+    note: 'Printed bubble sheet + keyboard entry grid — sheets are not machine-read' };
+}
+/** Letters string ("AB-D…") or array -> option indexes (null = blank). */
+export function parseOmrAnswers(input: unknown, questionCount: number): (number | null)[] {
+  const raw = Array.isArray(input) ? input.map((v) => String(v ?? ''))
+    : String(input ?? '').replace(/[\s,]/g, '').split('');
+  const out: (number | null)[] = [];
+  for (let i = 0; i < questionCount; i++) {
+    const ch = String(raw[i] ?? '').trim().toUpperCase();
+    if (!ch || ch === '-' || ch === '.' || ch === '0') out.push(null);
+    else if (/^[A-H]$/.test(ch)) out.push(ch.charCodeAt(0) - 65);
+    else if (/^[1-8]$/.test(ch)) out.push(Number(ch) - 1);
+    else fail('INVALID_OMR', `Invalid bubble answer "${ch}" at question ${i + 1}`);
+  }
+  return out;
+}
+export function submitOmrEntries(db: Db, opts: {
+  instituteId: string; testId: string;
+  entries: { studentId: string; answers: string | string[] }[];
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const test = fetchScoped(db, 'mcq_tests', instituteId, opts.testId, 'MCQ test');
+  const questions = loadQuestionsByIds(db, instituteId,
+    parseJsonArray(test.question_ids).map(String));
+  const students = nameMap(db, 'students', instituteId);
+  const results = tx(db, () => (opts.entries ?? []).map((entry) => {
+    fetchScoped(db, 'students', instituteId, String(entry.studentId), 'Student');
+    const indexes = parseOmrAnswers(entry.answers, questions.length);
+    const answers: Record<string, number | null> = {};
+    questions.forEach((q, i) => { answers[String(q.id)] = indexes[i]; });
+    const scored = scoreMcq(questions, answers, { negativeMark: test.negative_mark });
+    const answersJson = JSON.stringify({ order: questions.map((q) => String(q.id)),
+      responses: answers, source: 'omr-entry-grid', submittedAt: nowIso(),
+      analysis: { totalMarks: scored.totalMarks, pct: scored.pct,
+        unanswered: scored.unanswered, bySubject: scored.bySubject,
+        byChapter: scored.byChapter, byDifficulty: scored.byDifficulty,
+        details: scored.details } });
+    const existing = scopedRows(db, 'mcq_attempts', instituteId,
+      'test_id=? AND student_id=?', [opts.testId, String(entry.studentId)])[0];
+    let attemptId: string;
+    if (existing) {
+      attemptId = String(existing.id);
+      updateRow(db, 'mcq_attempts', attemptId, { answers: answersJson,
+        score: scored.score, correct: scored.correct, wrong: scored.wrong, status: 'Submitted' });
+    } else {
+      attemptId = insertRow(db, 'mcq_attempts', instituteId, { test_id: opts.testId,
+        student_id: entry.studentId, answers: answersJson, score: scored.score,
+        correct: scored.correct, wrong: scored.wrong, status: 'Submitted' });
+    }
+    return { studentId: String(entry.studentId),
+      studentName: students.get(String(entry.studentId)) ?? null, attemptId,
+      score: scored.score, totalMarks: scored.totalMarks, pct: scored.pct,
+      correct: scored.correct, wrong: scored.wrong, unanswered: scored.unanswered };
+  }));
+  const ranked = [...results].sort((a, b) => b.score - a.score || b.correct - a.correct)
+    .map((r, i) => ({ ...r, rank: i + 1 }));
+  return { testId: opts.testId, entered: results.length, results: ranked };
+}
+
+// --- 14. Data health + duplicate merge --------------------------------------
+export function dataHealth(db: Db, opts: { instituteId: string; asOf?: string }): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  const asOf = opts.asOf ? assertDate(opts.asOf, 'asOf') : todayLocal();
+  const checks: Row[] = [];
+  const add = (key: string, label: string, severity: string, items: Row[]) => {
+    checks.push({ key, label, severity, count: items.length, items: items.slice(0, 50) });
+  };
+  const students = scopedRows(db, 'students', instituteId)
+    .filter((s) => String(s.status) !== 'Archived');
+  const byPhone = new Map<string, Row[]>();
+  for (const s of students) {
+    const phone = normalizePhone(s.phone);
+    if (!phone) continue;
+    if (!byPhone.has(phone)) byPhone.set(phone, []);
+    byPhone.get(phone)!.push(s);
+  }
+  add('duplicate-phones', 'Students sharing the same phone', 'warning',
+    [...byPhone.entries()].filter(([, v]) => v.length > 1)
+      .map(([phone, v]) => ({ phone, students: v.map((s) => ({ id: s.id, name: s.name })) })));
+  const byRoll = new Map<string, Row[]>();
+  for (const s of students.filter((x) => x.roll && x.status === 'Active')) {
+    const k = String(s.roll);
+    if (!byRoll.has(k)) byRoll.set(k, []);
+    byRoll.get(k)!.push(s);
+  }
+  add('duplicate-rolls', 'Active students sharing a roll', 'warning',
+    [...byRoll.entries()].filter(([, v]) => v.length > 1)
+      .map(([roll, v]) => ({ roll, students: v.map((s) => ({ id: s.id, name: s.name })) })));
+  add('missing-guardian-phone', 'Students without a guardian phone', 'warning',
+    students.filter((s) => !String(s.guardian_phone ?? '').trim())
+      .map((s) => ({ id: s.id, name: s.name, roll: s.roll })));
+  const studentIds = new Set(students.map((s) => String(s.id)));
+  const allStudentIds = new Set(scopedRows(db, 'students', instituteId).map((s) => String(s.id)));
+  const batchIds = new Set(scopedRows(db, 'batches', instituteId).map((b) => String(b.id)));
+  const examIds = new Set(scopedRows(db, 'exams', instituteId).map((e) => String(e.id)));
+  const enrollmentIds = new Set(scopedRows(db, 'enrollments', instituteId).map((e) => String(e.id)));
+  const orphans: Row[] = [];
+  for (const e of scopedRows(db, 'enrollments', instituteId)) {
+    if (e.student_id && !allStudentIds.has(String(e.student_id))) {
+      orphans.push({ table: 'enrollments', id: e.id, problem: 'student missing' });
+    }
+    if (e.batch_id && !batchIds.has(String(e.batch_id))) {
+      orphans.push({ table: 'enrollments', id: e.id, problem: 'batch missing' });
+    }
+  }
+  for (const i of scopedRows(db, 'invoices', instituteId)) {
+    if (i.student_id && !allStudentIds.has(String(i.student_id))) {
+      orphans.push({ table: 'invoices', id: i.id, problem: 'student missing' });
+    }
+  }
+  for (const m of scopedRows(db, 'marks', instituteId)) {
+    if (m.exam_id && !examIds.has(String(m.exam_id))) {
+      orphans.push({ table: 'marks', id: m.id, problem: 'exam missing' });
+    }
+    if (m.student_id && !allStudentIds.has(String(m.student_id))) {
+      orphans.push({ table: 'marks', id: m.id, problem: 'student missing' });
+    }
+  }
+  add('orphan-references', 'Records pointing at missing students/batches/exams', 'error', orphans);
+  const completedBatches = new Set(scopedRows(db, 'batches', instituteId)
+    .filter((b) => ['Completed', 'Archived'].includes(String(b.status)))
+    .map((b) => String(b.id)));
+  add('enrollments-in-completed-batches', 'Active enrollments in completed batches', 'warning',
+    scopedRows(db, 'enrollments', instituteId, "status='Active'")
+      .filter((e) => completedBatches.has(String(e.batch_id)))
+      .map((e) => ({ id: e.id, studentId: e.student_id, batchId: e.batch_id })));
+  add('invoices-without-enrollment', 'Invoices with no enrollment link', 'info',
+    scopedRows(db, 'invoices', instituteId)
+      .filter((i) => String(i.status) !== 'Cancelled'
+        && (!i.enrollment_id || !enrollmentIds.has(String(i.enrollment_id))))
+      .map((i) => ({ id: i.id, invoiceNo: i.invoice_no, studentId: i.student_id })));
+  const bookIssues = scopedRows(db, 'book_issues', instituteId, "status='Issued'");
+  add('book-availability-mismatch', 'Library available copies do not match issues', 'warning',
+    scopedRows(db, 'books', instituteId).filter((b) => {
+      const issued = bookIssues.filter((i) => String(i.book_id) === String(b.id)).length;
+      return Number(b.available ?? 0) !== Math.max(Number(b.total_copies ?? 0) - issued, 0)
+        || Number(b.available ?? 0) < 0;
+    }).map((b) => ({ id: b.id, name: b.name, total: b.total_copies, available: b.available })));
+  const cap = capacityDashboard(db, { instituteId });
+  add('batch-over-capacity', 'Batches filled beyond capacity', 'error',
+    cap.batches.filter((b: Row) => b.capacity > 0 && b.filled > b.capacity));
+  let routineConflictCount = 0;
+  try { routineConflictCount = allRoutineConflicts(db, { instituteId }).conflicts.length; }
+  catch { routineConflictCount = 0; }
+  add('routine-conflicts', 'Teacher/room/batch routine conflicts', 'error',
+    routineConflictCount ? [{ count: routineConflictCount }] : []);
+  const funnel = enquiryFunnel(db, { instituteId });
+  add('stale-enquiries', 'Enquiries past their follow-up date', 'warning', funnel.overdue);
+  const negativeStock = stockBalances(db, { instituteId }).items
+    .filter((i: Row) => i.balance < 0);
+  add('negative-stock', 'Stock items below zero', 'error', negativeStock);
+  add('expired-waitlist-offers', 'Waitlist offers past expiry (still marked Offered)', 'info',
+    scopedRows(db, 'waitlist', instituteId, "status='Offered'")
+      .filter((r) => r.offer_expires_on && String(r.offer_expires_on).slice(0, 10) < asOf)
+      .map((r) => ({ id: r.id, name: r.name, offerExpiresOn: r.offer_expires_on })));
+  let backupAgeDays: number | null = null;
+  if (tableExists(db, 'backups')) {
+    const last = all(db, 'SELECT MAX(created_at) AS last FROM backups WHERE institute_id=?',
+      [instituteId])[0];
+    if (last?.last) backupAgeDays = Math.max(daysBetweenDates(String(last.last).slice(0, 10), asOf), 0);
+  }
+  add('backup-age', 'Days since the last backup', backupAgeDays === null || backupAgeDays > 7 ? 'warning' : 'info',
+    backupAgeDays === null ? [{ problem: 'No backup recorded yet' }]
+      : backupAgeDays > 7 ? [{ backupAgeDays }] : []);
+  void studentIds;
+  const issues = checks.reduce((s, c) => s + (c.key === 'routine-conflicts'
+    ? (c.items[0]?.count ?? 0) : c.count), 0);
+  return { asOf, healthy: issues === 0, issueCount: issues, backupAgeDays, checks,
+    note: 'Report only — nothing is auto-repaired; fix records from their own screens' };
+}
+const MERGE_STUDENT_TABLES: [string, string][] = [
+  ['enrollments', 'student_id'], ['invoices', 'student_id'], ['payments', 'student_id'],
+  ['marks', 'student_id'], ['submissions', 'student_id'], ['mcq_attempts', 'student_id'],
+  ['certificates', 'student_id'], ['waitlist', 'student_id'],
+  ['fee_followups', 'student_id'], ['report_remarks', 'student_id'],
+  ['seat_allocations', 'student_id'], ['exam_entries', 'student_id'],
+  ['meeting_slots', 'student_id'], ['scholarship_awards', 'student_id'],
+  ['alumni', 'student_id'], ['transport_assignments', 'student_id'],
+  ['hostel_allocations', 'student_id'], ['student_notes', 'student_id'],
+  ['complaints', 'student_id'], ['student_documents', 'student_id'],
+  ['model_test_registrations', 'student_id'], ['installment_plans', 'student_id'],
+];
+export function mergeDuplicateStudents(db: Db, opts: {
+  instituteId: string; keepId: string; mergeId: string; actor?: string;
+}): Row {
+  const instituteId = requireInstitute(opts.instituteId);
+  if (String(opts.keepId) === String(opts.mergeId)) fail('VALIDATION', 'Keep and merge students must differ');
+  const keep = fetchScoped(db, 'students', instituteId, opts.keepId, 'Student');
+  const merge = fetchScoped(db, 'students', instituteId, opts.mergeId, 'Student');
+  return tx(db, () => {
+    const moved: Record<string, number> = {};
+    for (const [table, column] of MERGE_STUDENT_TABLES) {
+      if (!tableExists(db, table) || !tableColumns(db, table).has(column)) continue;
+      const s = scope(db, table, instituteId);
+      const changes = run(db, `UPDATE ${table} SET ${column}=? WHERE ${column}=?${s.sql}`,
+        [opts.keepId, opts.mergeId, ...s.params]);
+      if (changes) moved[table] = changes;
+    }
+    for (const table of ['attendance', 'book_issues']) {
+      if (!tableExists(db, table)) continue;
+      const s = scope(db, table, instituteId);
+      const changes = run(db,
+        `UPDATE ${table} SET person_id=? WHERE person_type='Student' AND person_id=?${s.sql}`,
+        [opts.keepId, opts.mergeId, ...s.params]);
+      if (changes) moved[table] = changes;
+    }
+    // Fill blanks on the kept record from the duplicate; never overwrite.
+    const fill: Row = {};
+    for (const key of ['phone', 'guardian_id', 'guardian_phone', 'dob', 'email',
+      'present_address', 'permanent_address', 'institution', 'class_level', 'roll']) {
+      if (!String(keep[key] ?? '').trim() && String(merge[key] ?? '').trim()) fill[key] = merge[key];
+    }
+    updateRow(db, 'students', opts.keepId, { ...fill,
+      notes: appendNote(keep.notes,
+        `[${todayLocal()}] Merged duplicate student ${merge.name ?? opts.mergeId}${opts.actor ? ` (by ${opts.actor})` : ''}`) });
+    updateRow(db, 'students', opts.mergeId, { status: 'Archived',
+      notes: appendNote(merge.notes, `[${todayLocal()}] Merged into ${keep.name ?? opts.keepId}; history moved, record archived`) });
+    return { keepId: opts.keepId, mergeId: opts.mergeId, moved,
+      totalMoved: Object.values(moved).reduce((a, b) => a + b, 0) };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch registry for service.ts (method name -> handler(db, params))
 // ---------------------------------------------------------------------------
@@ -2045,4 +3571,46 @@ export const ACADEMIC_DB_METHODS: Record<string, (db: Db, params: any) => any> =
   'academic.mergeBatches': mergeBatches,
   'academic.splitBatch': splitBatch,
   'academic.teacherWorkload': teacherWorkload,
+  'academic.ensureMessageTemplates': ensureMessageTemplates,
+  'academic.progressReport': progressReport,
+  'academic.batchProgress': batchProgress,
+  'academic.saveReportRemark': saveReportRemark,
+  'academic.generateSeatPlan': generateSeatPlan,
+  'academic.assignExamDuty': assignExamDuty,
+  'academic.dutyChart': dutyChart,
+  'academic.scanAdmitEntry': scanAdmitEntry,
+  'academic.capacityDashboard': capacityDashboard,
+  'academic.joinWaitlist': joinWaitlist,
+  'academic.promoteWaitlist': promoteWaitlist,
+  'academic.expireWaitlistOffers': expireWaitlistOffers,
+  'academic.upsertClassDiary': upsertClassDiary,
+  'academic.classDiaryWeek': classDiaryWeek,
+  'academic.syllabusCoverage': syllabusCoverage,
+  'academic.absenceStreaks': absenceStreaks,
+  'academic.substitutionCandidates': substitutionCandidates,
+  'academic.assignSubstitution': assignSubstitution,
+  'academic.substitutionsForDate': substitutionsForDate,
+  'academic.generateMeetingSlots': generateMeetingSlots,
+  'academic.meetingSummary': meetingSummary,
+  'academic.onlineClassSheet': onlineClassSheet,
+  'academic.itemAnalysis': itemAnalysis,
+  'academic.convertToAlumni': convertToAlumni,
+  'academic.alumniList': alumniList,
+  'academic.enquiryFunnel': enquiryFunnel,
+  'academic.assetSummary': assetSummary,
+  'academic.stockBalances': stockBalances,
+  'academic.recordStockMove': recordStockMove,
+  'academic.transportCapacity': transportCapacity,
+  'academic.assignTransport': assignTransport,
+  'academic.hostelOccupancy': hostelOccupancy,
+  'academic.allocateHostelBed': allocateHostelBed,
+  'academic.overdueComplaints': overdueComplaints,
+  'academic.ensureDocumentChecklist': ensureDocumentChecklist,
+  'academic.documentCompleteness': documentCompleteness,
+  'academic.registerModelTestStudent': registerModelTestStudent,
+  'academic.convertModelTestRegistration': convertModelTestRegistration,
+  'academic.omrSheetData': omrSheetData,
+  'academic.submitOmrEntries': submitOmrEntries,
+  'academic.dataHealth': dataHealth,
+  'academic.mergeDuplicateStudents': mergeDuplicateStudents,
 };

@@ -45,7 +45,7 @@ const SELF_METHODS = new Set(['auth.logout', 'auth.me', 'auth.changePassword', '
 const LOCAL_LAN_METHODS = new Set(['lan.connect', 'lan.disconnect', 'lan.status', 'lan.test']);
 // Demo tightening (D-24): admin/backup reads are not part of the demo surface.
 const DEMO_BLOCKED_READS = new Set(['users.list', 'users.get', 'roles.list',
-  'backup.list', 'backup.verify', 'audit.list', 'license.status']);
+  'backup.list', 'backup.verify', 'audit.list', 'license.status', 'system.dataHealth']);
 // Explicit delegate permissions (D-02): every academic/finance/print method
 // is named here with its exact [module, action]; anything unlisted fails
 // closed as UNKNOWN_METHOD. No prefix/regex classification — a mutating
@@ -157,6 +157,60 @@ export const DELEGATE_PERMISSIONS: Record<string, [string, string]> = {
   'finance.reverse': ['finance', 'delete'],
   'finance.cancelInvoice': ['finance', 'delete'],
   'finance.reverseExpense': ['finance', 'delete'],
+  // competitor-gap waves 1-3 — academic reads
+  'academic.progressReport': ['academic', 'view'],
+  'academic.batchProgress': ['academic', 'view'],
+  'academic.dutyChart': ['exam', 'view'],
+  'academic.capacityDashboard': ['admission', 'view'],
+  'academic.classDiaryWeek': ['academic', 'view'],
+  'academic.syllabusCoverage': ['academic', 'view'],
+  'academic.absenceStreaks': ['academic', 'view'],
+  'academic.substitutionCandidates': ['academic', 'view'],
+  'academic.substitutionsForDate': ['academic', 'view'],
+  'academic.meetingSummary': ['admin', 'view'],
+  'academic.onlineClassSheet': ['academic', 'view'],
+  'academic.itemAnalysis': ['exam', 'view'],
+  'academic.alumniList': ['people', 'view'],
+  'academic.enquiryFunnel': ['admission', 'view'],
+  'academic.assetSummary': ['admin', 'view'],
+  'academic.stockBalances': ['admin', 'view'],
+  'academic.transportCapacity': ['admin', 'view'],
+  'academic.hostelOccupancy': ['admin', 'view'],
+  'academic.overdueComplaints': ['admin', 'view'],
+  'academic.documentCompleteness': ['people', 'view'],
+  'academic.omrSheetData': ['exam', 'view'],
+  'academic.dataHealth': ['admin', 'manage'],
+  // competitor-gap waves 1-3 — academic mutations
+  'academic.ensureMessageTemplates': ['admin', 'create'],
+  'academic.saveReportRemark': ['academic', 'create'],
+  'academic.generateSeatPlan': ['exam', 'create'],
+  'academic.assignExamDuty': ['exam', 'create'],
+  'academic.scanAdmitEntry': ['exam', 'create'],
+  'academic.joinWaitlist': ['admission', 'create'],
+  'academic.promoteWaitlist': ['admission', 'edit'],
+  'academic.expireWaitlistOffers': ['admission', 'edit'],
+  'academic.upsertClassDiary': ['academic', 'create'],
+  'academic.assignSubstitution': ['academic', 'create'],
+  'academic.generateMeetingSlots': ['admin', 'create'],
+  'academic.convertToAlumni': ['people', 'edit'],
+  'academic.recordStockMove': ['admin', 'create'],
+  'academic.assignTransport': ['admin', 'create'],
+  'academic.allocateHostelBed': ['admin', 'create'],
+  'academic.ensureDocumentChecklist': ['people', 'create'],
+  'academic.registerModelTestStudent': ['exam', 'create'],
+  'academic.convertModelTestRegistration': ['admission', 'edit'],
+  'academic.submitOmrEntries': ['exam', 'create'],
+  'academic.mergeDuplicateStudents': ['admin', 'manage'],
+  // competitor-gap waves 1-2 — finance
+  'finance.defaulterList': ['finance', 'view'],
+  'finance.installmentPlanProgress': ['finance', 'view'],
+  'finance.scholarshipRenewals': ['finance', 'view'],
+  'finance.logFeeFollowup': ['finance', 'create'],
+  'finance.createInstallmentPlan': ['finance', 'create'],
+  'finance.awardScholarship': ['finance', 'create'],
+  'finance.chargeStudentFee': ['finance', 'create'],
+  'finance.expireScholarshipAwards': ['finance', 'edit'],
+  'finance.cancelInstallmentPlan': ['finance', 'delete'],
   // print
   'print.render': ['dashboard', 'print'],
 };
@@ -193,6 +247,7 @@ export const METHOD_PERMISSIONS: Record<string, [string, string] | null> = {
   'lan.connect': ['settings', 'manage'], 'lan.disconnect': ['settings', 'manage'],
   'lan.status': ['settings', 'view'], 'lan.test': ['settings', 'view'],
   'reports.run': ['reports', 'view'], 'reports.exportCsv': ['reports', 'export'],
+  'system.dataHealth': ['admin', 'manage'],
   'print.render': ['dashboard', 'print'],
 };
 for (const m of [...PUBLIC_METHODS, ...SELF_METHODS]) METHOD_PERMISSIONS[m] = null;
@@ -482,6 +537,10 @@ export class MerqoCmService {
       case 'auth.changePassword': return this.changePassword(p, this.requireUser(user));
       case 'auth.switchInstitute': return this.switchInstitute(p, this.requireUser(user), ctx);
       case 'dashboard.summary': return this.dashboard(p, this.requireUser(user));
+      case 'system.dataHealth': {
+        const u = this.requireUser(user);
+        return academicModule.dataHealth(this.db, { instituteId: u.instituteId, asOf: p.asOf ?? p.as_of });
+      }
       case 'search.global': case 'global.search': return this.globalSearch(p, this.requireUser(user));
       case 'settings.get': return this.settingsGet(this.requireUser(user));
       case 'settings.update': return this.settingsUpdate(p, this.requireUser(user));
@@ -608,6 +667,7 @@ export class MerqoCmService {
       this.setSetting(instituteId, 'language', JSON.stringify(p.language === 'bn' ? 'bn' : 'en'));
       this.setSetting(instituteId, 'modules', JSON.stringify(DEFAULT_SETTINGS.modules));
     });
+    try { academicModule.ensureMessageTemplates(this.db, instituteId); } catch { /* table arrives with schema */ }
     let seeded = false;
     if (p.seedDemo === true || p.sampleData === true || p.loadSampleData === true) {
       seeded = seedSampleData(this.db, instituteId, branchId).seeded;
@@ -1508,6 +1568,91 @@ export class MerqoCmService {
       }
     }
     if (entity.key === 'routines' && p.force !== true) this.routineConflictCheck(row, user);
+    // Competitor-gap guards: capacity/bed/stock/transport/scholarship rules
+    // hold even through generic CRUD, not only through the workflow screens.
+    const guard = (fn: () => void) => {
+      try { fn(); } catch (err: any) {
+        if (err instanceof ApiError) throw err;
+        throw new ApiError(err?.message ?? 'Validation failed', err?.code ?? 'VALIDATION');
+      }
+    };
+    if (entity.key === 'enrollments' && row.batch_id
+        && String(row.status ?? 'Active') === 'Active' && p.force !== true) {
+      const batch = this.one('SELECT * FROM batches WHERE id=? AND institute_id=?',
+        row.batch_id, user.instituteId);
+      const capacity = Number(batch?.capacity ?? 0);
+      if (batch && capacity > 0) {
+        const filled = Number(this.one(`SELECT COUNT(*) c FROM enrollments
+          WHERE institute_id=? AND batch_id=? AND status='Active' AND deleted_at IS NULL`,
+          user.instituteId, row.batch_id)?.c ?? 0);
+        if (filled >= capacity) {
+          throw new ApiError(
+            `Batch "${batch.name}" is full (${filled}/${capacity}). Add the student to the waitlist instead.`,
+            'BATCH_FULL');
+        }
+      }
+    }
+    if (entity.key === 'waitlist' && !Number(row.position ?? 0)) {
+      const max = Number(this.one(`SELECT COALESCE(MAX(position),0) m FROM waitlist
+        WHERE institute_id=? AND batch_id=? AND status IN ('Waiting','Offered') AND deleted_at IS NULL`,
+        user.instituteId, row.batch_id)?.m ?? 0);
+      row.position = max + 1;
+      if (!row.joined_on) row.joined_on = today();
+      if (!row.status) row.status = 'Waiting';
+    }
+    if (entity.key === 'hostelAllocations' && String(row.status ?? 'Active') === 'Active') {
+      guard(() => {
+        const active = this.all(`SELECT * FROM hostel_allocations
+          WHERE institute_id=? AND room_id=? AND status='Active' AND deleted_at IS NULL`,
+          user.instituteId, row.room_id);
+        if (active.some((a: Row) => String(a.bed_label ?? '').trim().toLowerCase()
+            === String(row.bed_label ?? '').trim().toLowerCase())) {
+          throw new ApiError(`Bed ${row.bed_label} in this room is already allocated`, 'BED_OCCUPIED');
+        }
+        const room = this.one('SELECT beds FROM hostel_rooms WHERE id=? AND institute_id=?',
+          row.room_id, user.instituteId);
+        if (Number(room?.beds ?? 0) > 0 && active.length >= Number(room?.beds)) {
+          throw new ApiError('All beds in this room are allocated', 'HOSTEL_FULL');
+        }
+      });
+    }
+    if (entity.key === 'stockMoves' && p.force !== true) {
+      guard(() => {
+        const balance = academicModule.stockBalances(this.db, { instituteId: user.instituteId })
+          .items.find((i: Row) => String(i.id) === String(row.item_id))?.balance ?? 0;
+        const delta = row.kind === 'Stock Out' ? -Number(row.quantity ?? 0) : Number(row.quantity ?? 0);
+        if (balance + delta < 0) {
+          throw new ApiError(`Only ${balance} in stock — cannot issue ${row.quantity}`, 'STOCK_NEGATIVE');
+        }
+      });
+    }
+    if (entity.key === 'transportAssignments' && String(row.status ?? 'Active') === 'Active'
+        && p.force !== true) {
+      guard(() => {
+        const cap = academicModule.transportCapacity(this.db,
+          { instituteId: user.instituteId, routeId: String(row.route_id) });
+        if (cap.full) throw new ApiError('Vehicle is full on this route', 'TRANSPORT_FULL');
+      });
+    }
+    if (entity.key === 'scholarshipAwards' && String(row.status ?? 'Active') === 'Active') {
+      guard(() => {
+        const scheme = this.one('SELECT * FROM scholarships WHERE id=? AND institute_id=?',
+          row.scholarship_id, user.instituteId);
+        const max = Number(scheme?.max_recipients ?? 0);
+        if (max > 0) {
+          const active = Number(this.one(`SELECT COUNT(*) c FROM scholarship_awards
+            WHERE institute_id=? AND scholarship_id=? AND status='Active' AND deleted_at IS NULL`,
+            user.instituteId, row.scholarship_id)?.c ?? 0);
+          if (active >= max) throw new ApiError(`Scholarship cap reached (${max} recipients)`, 'SCHOLARSHIP_CAP');
+        }
+      });
+    }
+    if (entity.key === 'examDuties' && String(row.status ?? 'Assigned') !== 'Cancelled') {
+      const dup = this.one(`SELECT id FROM exam_duties WHERE institute_id=? AND exam_id=?
+        AND teacher_id=? AND status<>'Cancelled' AND deleted_at IS NULL`,
+        user.instituteId, row.exam_id, row.teacher_id);
+      if (dup) throw new ApiError('Teacher already has a duty in this exam', 'DUTY_CONFLICT');
+    }
   }
   private routineConflictCheck(candidate: Row, user: SessionUser, excludeId?: string): void {
     const res = academicModule.checkRoutineConflicts(this.db, {
@@ -1642,6 +1787,22 @@ export class MerqoCmService {
       attendanceSeries.push(rec);
     }
     const notifications: Row[] = [];
+    // Competitor-gap daily signals (waitlist, promises, complaints, stock).
+    const gap: Row = { waitlistWaiting: 0, promisesDueToday: 0, overdueComplaints: 0,
+      lowStockItems: 0, substitutionsToday: 0, fullBatches: 0 };
+    try {
+      gap.waitlistWaiting = count('waitlist', `AND status='Waiting'`);
+      gap.promisesDueToday = Number(this.one(`SELECT COUNT(*) c FROM fee_followups
+        WHERE institute_id=? AND deleted_at IS NULL AND promise_date=?`, inst, day)?.c ?? 0);
+      gap.overdueComplaints = academicModule.overdueComplaints(this.db, { instituteId: inst }).overdue;
+      gap.lowStockItems = academicModule.stockBalances(this.db, { instituteId: inst }).lowStockCount;
+      gap.substitutionsToday = count('substitutions', `AND date=? AND status IN ('Planned','Confirmed')`, [day]);
+      gap.fullBatches = academicModule.capacityDashboard(this.db, { instituteId: inst }).fullBatches;
+    } catch { /* gap tables arrive with schema v2; dashboard must never fail */ }
+    if (gap.waitlistWaiting) notifications.push({ type: 'waitlist', message: 'Students on batch waitlists', count: gap.waitlistWaiting });
+    if (gap.promisesDueToday) notifications.push({ type: 'promise', message: 'Fee payment promises due today', count: gap.promisesDueToday });
+    if (gap.overdueComplaints) notifications.push({ type: 'complaint', message: 'Overdue complaints', count: gap.overdueComplaints });
+    if (gap.lowStockItems) notifications.push({ type: 'stock', message: 'Low stock items', count: gap.lowStockItems });
     if (counts.enquiriesNew) notifications.push({ type: 'enquiry', message: 'Enquiries need follow-up', count: counts.enquiriesNew });
     if (due > 0) notifications.push({ type: 'due', message: 'Outstanding fee dues', count: due });
     if (counts.upcomingExams) notifications.push({ type: 'exam', message: 'Upcoming examinations', count: counts.upcomingExams });
@@ -1666,7 +1827,7 @@ export class MerqoCmService {
       enrollmentByCourse: this.all(`SELECT c.name AS course, COUNT(e.id) AS students FROM courses c
         LEFT JOIN enrollments e ON e.course_id=c.id AND e.deleted_at IS NULL AND e.status='Active'
         WHERE c.institute_id=? AND c.deleted_at IS NULL GROUP BY c.id ORDER BY students DESC LIMIT 10`, inst),
-      monthlySeries, attendanceSeries, notifications,
+      monthlySeries, attendanceSeries, notifications, gap,
       institute: pub(this.instituteById(inst)),
     };
   }
@@ -1731,6 +1892,20 @@ export class MerqoCmService {
       rows = this.all(`SELECT date, title, kind, category, method, amount FROM expenses
         WHERE institute_id=? AND deleted_at IS NULL AND date BETWEEN ? AND ?${bClause('branch_id')} ORDER BY date`, inst, from, to, ...bArgs);
       columns = ['date', 'title', 'kind', 'category', 'method', 'amount'];
+    } else if (name === 'enquiry-funnel' || name === 'defaulter-ageing'
+        || name === 'absence-streaks' || name === 'syllabus-coverage') {
+      const data = name === 'enquiry-funnel'
+        ? academicModule.enquiryFunnel(this.db, { instituteId: inst, from, to })
+        : name === 'defaulter-ageing'
+          ? financeModule.defaulterList(this.db, inst, { asOf: to })
+          : name === 'absence-streaks'
+            ? academicModule.absenceStreaks(this.db, { instituteId: inst,
+                batchId: p.batchId ?? p.batch_id, minStreak: Number(p.minStreak ?? 3) })
+            : academicModule.syllabusCoverage(this.db, { instituteId: inst,
+                batchId: String(p.batchId ?? p.batch_id ?? ''),
+                subjectId: p.subjectId ?? p.subject_id });
+      return csv ? { csv: toCsv(['report'], [{ report: JSON.stringify(data) }]).replace(/^\uFEFF/, ''), filename: `${name}.csv` }
+        : { name, data };
     } else {
       // Delegate finance reports by name (profitAndLoss, trialBalance, ...).
       const finance = financeModule;
@@ -2115,6 +2290,16 @@ export class MerqoCmService {
       studentId: opts.studentId ?? opts.student_id ?? opts.id,
       examId: opts.examId ?? opts.exam_id, batchId: opts.batchId ?? opts.batch_id,
       testId: opts.testId ?? opts.test_id, attemptId: opts.attemptId ?? opts.attempt_id,
+      routineId: opts.routineId ?? opts.routine_id, meetingId: opts.meetingId ?? opts.meeting_id,
+      waitlistId: opts.waitlistId ?? opts.waitlist_id,
+      registrationId: opts.registrationId ?? opts.registration_id,
+      itemId: opts.itemId ?? opts.item_id, routeId: opts.routeId ?? opts.route_id,
+      roomId: opts.roomId ?? opts.room_id, teacherId: opts.teacherId ?? opts.teacher_id,
+      absentTeacherId: opts.absentTeacherId ?? opts.absent_teacher_id,
+      substituteTeacherId: opts.substituteTeacherId ?? opts.substitute_teacher_id,
+      subjectId: opts.subjectId ?? opts.subject_id, chapterId: opts.chapterId ?? opts.chapter_id,
+      keepId: opts.keepId ?? opts.keep_id, mergeId: opts.mergeId ?? opts.merge_id,
+      minStreak: opts.minStreak ?? opts.min_streak,
       to: opts.to ?? opts.status ?? opts.toStatus,
       student: opts.student ?? { name: opts.name, phone: opts.phone, guardian_phone: opts.guardian_phone, dob: opts.dob },
       candidate: opts.candidate ?? opts.data ?? opts,
@@ -2146,7 +2331,9 @@ export class MerqoCmService {
     const input: Row = { ...opts, institute_id: inst,
       student_id: opts.student_id ?? opts.studentId, invoice_id: opts.invoice_id ?? opts.invoiceId,
       account_id: opts.account_id ?? opts.accountId, branch_id: this.branchScope(user) ?? opts.branch_id ?? opts.branchId,
-      enrollment_id: opts.enrollment_id ?? opts.enrollmentId };
+      enrollment_id: opts.enrollment_id ?? opts.enrollmentId,
+      scholarship_id: opts.scholarship_id ?? opts.scholarshipId,
+      plan_id: opts.plan_id ?? opts.planId };
     // Facade arg shapes (see finance.ts createFinance).
     switch (name) {
       case 'createInvoice': case 'collectPayment': case 'recordExpense': case 'recordIncome':
@@ -2302,6 +2489,269 @@ export class MerqoCmService {
         if (enr.batch_id) data.batch = pub(this.rowById('batches', enr.batch_id, user));
       }
       if (student.guardian_id) data.guardian = pub(this.rowById('guardians', student.guardian_id, user));
+    }
+    // ---- competitor-gap print kinds (v0.2.0): data from the same
+    // academic/finance delegates the gap screens use, so printed lists
+    // reconcile with the on-screen boards. A missing selector renders a
+    // blank printable form; a wrong id surfaces the delegate's error.
+    const instId = user.instituteId;
+    const nameOf = (table: string, idv: unknown): string | undefined =>
+      (idv ? this.rowById(table, idv, user)?.name : undefined) as string | undefined;
+    if (kind === 'admit-card' && student && !data.enrollment) {
+      const enr = this.one(`SELECT * FROM enrollments WHERE institute_id=? AND student_id=? AND deleted_at IS NULL ORDER BY created_at DESC`,
+        instId, student.id);
+      if (enr) data.enrollment = pub(enr);
+    }
+    if (kind === 'defaulter-list' && !data.rows && !data.students) {
+      Object.assign(data, financeModule.defaulterList(this.db, instId,
+        { asOf: p.asOf ?? p.as_of ?? p.date, branch_id: this.branchScope(user) ?? p.branch_id ?? p.branchId }));
+    }
+    if (kind === 'progress-card' && student && !data.exams) {
+      Object.assign(data, academicModule.progressReport(this.db,
+        { instituteId: instId, studentId: String(student.id), from: p.from, to: p.to ?? p.date }));
+    }
+    if (kind === 'batch-progress' && (p.batchId ?? p.batch_id) && !data.students) {
+      Object.assign(data, academicModule.batchProgress(this.db,
+        { instituteId: instId, batchId: String(p.batchId ?? p.batch_id), from: p.from, to: p.to ?? p.date }));
+    }
+    if (kind === 'seat-plan' && !data.allocations && !data.rows) {
+      const plan = (p.planId ?? p.plan_id)
+        ? this.rowById('seat_plans', p.planId ?? p.plan_id, user)
+        : exam ? this.one(`SELECT * FROM seat_plans WHERE institute_id=? AND exam_id=? AND deleted_at IS NULL ORDER BY created_at DESC`,
+            instId, exam.id) : null;
+      if (plan) {
+        data.allocations = pubAll(this.all(
+          `SELECT a.*, s.name AS student_name, s.roll, b.name AS batch_name,
+             e.admission_id FROM seat_allocations a
+           LEFT JOIN students s ON s.id=a.student_id
+           LEFT JOIN batches b ON b.id=a.batch_id
+           LEFT JOIN enrollments e ON e.student_id=a.student_id AND e.status='Active'
+           WHERE a.institute_id=? AND a.plan_id=? AND a.deleted_at IS NULL
+           ORDER BY a.room_name, a.row_no, a.col_no`, instId, plan.id));
+        data.seated = (data.allocations as Row[]).length;
+        if (!data.exam && plan.exam_id) data.exam = pub(this.rowById('exams', plan.exam_id, user));
+      }
+    }
+    if (kind === 'duty-chart' && exam && !data.duties) {
+      Object.assign(data, academicModule.dutyChart(this.db,
+        { instituteId: instId, examId: String(exam.id) }));
+    }
+    if (kind === 'waitlist' && !data.rows) {
+      const batchId = p.batchId ?? p.batch_id;
+      data.rows = pubAll(this.all(
+        `SELECT w.*, COALESCE(s.name, w.name) AS student_name, b.name AS batch_name
+         FROM waitlist w LEFT JOIN students s ON s.id=w.student_id
+         LEFT JOIN batches b ON b.id=w.batch_id
+         WHERE w.institute_id=? AND w.deleted_at IS NULL
+         ${batchId ? 'AND w.batch_id=?' : ''}
+         ORDER BY b.name, w.position, w.joined_on`,
+        ...(batchId ? [instId, batchId] : [instId])));
+      if (batchId) data.batch_name = nameOf('batches', batchId);
+    }
+    if (kind === 'class-diary' && !data.entries && !data.rows) {
+      const batchId = p.batchId ?? p.batch_id;
+      if (batchId) {
+        const to = String(p.to ?? p.date ?? today());
+        const from = String(p.from ?? new Date(Date.parse(to) - 6 * 86400000).toISOString().slice(0, 10));
+        Object.assign(data, academicModule.classDiaryWeek(this.db,
+          { instituteId: instId, batchId: String(batchId), from, to }));
+      } else {
+        data.rows = pubAll(this.all(
+          `SELECT d.*, b.name AS batch_name, s.name AS subject_name,
+             c.name AS chapter_name, t.name AS teacher_name
+           FROM class_diary d LEFT JOIN batches b ON b.id=d.batch_id
+           LEFT JOIN subjects s ON s.id=d.subject_id
+           LEFT JOIN chapters c ON c.id=d.chapter_id
+           LEFT JOIN teachers t ON t.id=d.teacher_id
+           WHERE d.institute_id=? AND d.deleted_at IS NULL
+           ORDER BY d.date DESC LIMIT 60`, instId));
+      }
+    }
+    if (kind === 'scholarship-letter') {
+      const award = this.rowById('scholarship_awards',
+        p.awardId ?? p.award_id ?? p.id, user);
+      if (award) {
+        Object.assign(data, pub(award));
+        if (!data.student && award.student_id) {
+          data.student = pub(this.rowById('students', award.student_id, user));
+        }
+        const scheme = award.scholarship_id
+          ? this.rowById('scholarships', award.scholarship_id, user) : null;
+        if (scheme) { data.scheme = pub(scheme); data.scheme_name = scheme.name; data.kind = scheme.kind; }
+        const enr = award.enrollment_id
+          ? this.rowById('enrollments', award.enrollment_id, user) : null;
+        if (enr) {
+          data.course_name = nameOf('courses', enr.course_id);
+          data.batch_name = nameOf('batches', enr.batch_id);
+          if (!data.roll) data.roll = enr.roll;
+        }
+      }
+    }
+    if (kind === 'meeting-schedule' && !data.slots) {
+      const meetingId = p.meetingId ?? p.meeting_id ?? p.id;
+      if (meetingId) {
+        Object.assign(data, academicModule.meetingSummary(this.db,
+          { instituteId: instId, meetingId: String(meetingId) }));
+        const meeting = data.meeting as Row | undefined;
+        if (meeting?.batch_id) data.batch_name = nameOf('batches', meeting.batch_id);
+      }
+    }
+    if (kind === 'meeting-slip') {
+      const slot = this.rowById('meeting_slots', p.slotId ?? p.slot_id ?? p.id, user);
+      if (slot) {
+        data.slot = pub(slot);
+        const meeting = slot.meeting_id
+          ? this.rowById('meetings', slot.meeting_id, user) : null;
+        if (meeting) {
+          data.meeting = pub(meeting);
+          if (meeting.batch_id) data.batch_name = nameOf('batches', meeting.batch_id);
+        }
+        if (!data.student && slot.student_id) {
+          data.student = pub(this.rowById('students', slot.student_id, user));
+        }
+      } else if (p.meetingId ?? p.meeting_id) {
+        const meeting = this.rowById('meetings', p.meetingId ?? p.meeting_id, user);
+        if (meeting) data.meeting = pub(meeting);
+      }
+    }
+    if (kind === 'online-class-sheet' && !data.classes && !data.rows) {
+      Object.assign(data, academicModule.onlineClassSheet(this.db,
+        { instituteId: instId, batchId: p.batchId ?? p.batch_id, from: p.from ?? p.date }));
+      if (p.batchId ?? p.batch_id) data.batch_name = nameOf('batches', p.batchId ?? p.batch_id);
+    }
+    if (kind === 'item-analysis' && (p.testId ?? p.test_id) && !data.questions) {
+      Object.assign(data, academicModule.itemAnalysis(this.db,
+        { instituteId: instId, testId: String(p.testId ?? p.test_id) }));
+    }
+    if (kind === 'alumni-list' && !data.alumni && !data.rows) {
+      Object.assign(data, academicModule.alumniList(this.db,
+        { instituteId: instId, consentOnly: !!p.consentOnly }));
+    }
+    if (kind === 'omr-sheet' && (p.testId ?? p.test_id) && !data.questions) {
+      Object.assign(data, academicModule.omrSheetData(this.db,
+        { instituteId: instId, testId: String(p.testId ?? p.test_id) }));
+    }
+    if (kind === 'hostel-occupancy' && !data.rooms && !data.rows) {
+      Object.assign(data, academicModule.hostelOccupancy(this.db, { instituteId: instId }));
+    }
+    if (kind === 'transport-route' && !data.rows) {
+      let routeId = p.routeId ?? p.route_id ?? p.id;
+      if (!routeId) {
+        const first = this.one(`SELECT id FROM transport_routes WHERE institute_id=? AND deleted_at IS NULL ORDER BY name LIMIT 1`, instId);
+        routeId = first?.id;
+      }
+      if (routeId) {
+        Object.assign(data, academicModule.transportCapacity(this.db,
+          { instituteId: instId, routeId: String(routeId) }));
+        data.rows = pubAll(this.all(
+          `SELECT a.*, s.name AS student_name, s.roll, s.guardian_phone,
+             b.name AS batch_name FROM transport_assignments a
+           LEFT JOIN students s ON s.id=a.student_id
+           LEFT JOIN enrollments e ON e.student_id=a.student_id AND e.status='Active'
+           LEFT JOIN batches b ON b.id=e.batch_id
+           WHERE a.institute_id=? AND a.route_id=? AND a.status='Active'
+             AND a.deleted_at IS NULL ORDER BY a.pickup_point, s.name`,
+          instId, routeId));
+      }
+    }
+    // Flatten nested entity rows into the flat fields print.ts reads
+    // (explicit p.data values always win). Without this, Print Studio
+    // documents rendered with blank student/payment/exam fields.
+    const flat = (key: string, value: unknown) => {
+      if (data[key] === undefined && value !== undefined && value !== null && value !== '') {
+        data[key] = value;
+      }
+    };
+    const st = data.student as Row | undefined;
+    if (st) {
+      flat('student_name', st.name); flat('roll', st.roll); flat('phone', st.phone);
+      flat('email', st.email); flat('dob', st.dob); flat('gender', st.gender);
+      flat('guardian_phone', st.guardian_phone); flat('institution', st.institution);
+      flat('class_level', st.class_level ?? st.classLevel);
+      flat('group_name', st.group_name ?? st.group);
+      flat('present_address', st.present_address ?? st.address);
+      flat('permanent_address', st.permanent_address);
+      flat('emergency_contact', st.emergency_contact);
+      flat('admission_id', st.admission_id);
+    }
+    const gd = data.guardian as Row | undefined;
+    if (gd) { flat('guardian_name', gd.name); flat('guardian_phone', gd.phone); }
+    const pay = data.payment as Row | undefined;
+    if (pay) {
+      flat('receipt_no', pay.receipt_no); flat('amount', pay.amount);
+      flat('paid', pay.amount); flat('method', pay.method);
+      flat('reference', pay.reference); flat('date', pay.date);
+      flat('received_by', pay.received_by);
+    }
+    const inv2 = data.invoice as Row | undefined;
+    if (inv2) {
+      flat('invoice_no', inv2.invoice_no); flat('amount', inv2.amount);
+      flat('discount', inv2.discount); flat('fine', inv2.fine);
+      flat('paid', inv2.paid); flat('period', inv2.period);
+      flat('due_date', inv2.due_date); flat('status', inv2.status);
+      flat('category', inv2.category); flat('description', inv2.category);
+    }
+    if (Array.isArray(data.invoices) && kind === 'due-statement' && !data.rows) {
+      data.rows = data.invoices;
+    }
+    if (Array.isArray(data.results) && kind === 'merit-list' && !data.rows) {
+      data.rows = data.results;
+    }
+    const ex = data.exam as Row | undefined;
+    if (ex) {
+      flat('exam_name', ex.name); flat('date', ex.date);
+      flat('start_time', ex.start_time); flat('duration_min', ex.duration_min);
+      flat('full_marks', ex.full_marks);
+      flat('subject_name', nameOf('subjects', ex.subject_id));
+      flat('center', nameOf('classrooms', ex.room_id));
+      flat('room_name', nameOf('classrooms', ex.room_id));
+      flat('batch_name', nameOf('batches', ex.batch_id));
+      flat('course_name', nameOf('courses', ex.course_id));
+    }
+    const enr2 = data.enrollment as Row | undefined;
+    if (enr2) {
+      flat('admission_id', enr2.admission_id); flat('roll', enr2.roll);
+      flat('enrolled_on', enr2.enrolled_on);
+      flat('course_name', nameOf('courses', enr2.course_id));
+      flat('batch_name', nameOf('batches', enr2.batch_id));
+      flat('session_name', nameOf('sessions', enr2.session_id));
+    }
+    const course = data.course as Row | undefined;
+    if (course) flat('course_name', course.name);
+    const batchRow = data.batch as Row | undefined;
+    if (batchRow && !Array.isArray(data.batch)) flat('batch_name', batchRow.name);
+    const cert = data.certificate as Row | undefined;
+    if (cert) {
+      flat('cert_no', cert.cert_no); flat('kind', cert.kind);
+      flat('issued_on', cert.issued_on); flat('signatory', cert.signatory);
+    }
+    const payroll = data.payroll as Row | undefined;
+    if (payroll) {
+      flat('period', payroll.period); flat('base', payroll.base);
+      flat('bonus', payroll.bonus); flat('deduction', payroll.deduction);
+      flat('advance', payroll.advance); flat('net', payroll.net);
+      flat('paid', payroll.paid); flat('method', payroll.method);
+      flat('status', payroll.status); flat('classes', payroll.classes);
+      flat('person_type', payroll.person_type); flat('person_id', payroll.person_id);
+    }
+    const person = data.person as Row | undefined;
+    if (person) {
+      flat('person_name', person.name);
+      flat('designation', person.designation ?? person.specialization);
+      flat('department', person.department);
+    }
+    const paper = data.paper as Row | undefined;
+    if (paper) {
+      flat('exam_name', paper.name); flat('total_marks', paper.total_marks);
+      flat('duration_min', paper.duration_min);
+      flat('instructions', paper.instructions);
+    }
+    const mark = data.mark as Row | undefined;
+    if (mark && kind === 'marksheet' && !data.rows) {
+      data.rows = [{ subject_name: data.subject_name ?? ex?.name ?? '',
+        full_marks: ex?.full_marks, written: mark.written, mcq: mark.mcq,
+        practical: mark.practical, viva: mark.viva, grace: mark.grace,
+        absent: mark.absent }];
     }
     const settings = this.settingsGet(user);
     const html = render(kind, data, {

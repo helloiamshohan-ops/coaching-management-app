@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { X, Search, ChevronLeft, ChevronRight, Loader2, Inbox, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { X, ChevronDown, ChevronLeft, ChevronRight, Inbox, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { call, listEntity, rowLabel, type Row } from '../api';
 import { useLang } from '../i18n';
 import { ENTITY_MAP, type Entity, type Field } from '../../shared/entities';
@@ -25,9 +25,11 @@ export function ToastHost({ toasts }: { toasts: { id: number; msg: string; kind:
   return (
     <div className="toasts" aria-live="polite">
       {toasts.map(t => (
-        <div key={t.id} className={`toast ${t.kind}`}>
-          {t.kind === 'err' ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
-          <span>{t.msg}</span>
+        <div key={t.id} className={`toast ${t.kind === 'err' ? 'err error' : ''}`} role="status">
+          <span className="toast-ic">
+            {t.kind === 'err' ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+          </span>
+          <span className="toast-msg">{t.msg}</span>
         </div>
       ))}
     </div>
@@ -45,11 +47,11 @@ export function Modal({ title, onClose, children, wide }: {
     return () => window.removeEventListener('keydown', h);
   }, [onClose]);
   return (
-    <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-label={title}>
+    <div className="overlay modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
-          <h3>{title}</h3>
-          <button className="icon-btn" onClick={onClose} aria-label={t('close')}><X size={18} /></button>
+          <h2 className="grow">{title}</h2>
+          <button className="icon-btn ghost" onClick={onClose} aria-label={t('close')}><X size={18} /></button>
         </div>
         <div className="modal-body">{children}</div>
       </div>
@@ -58,18 +60,26 @@ export function Modal({ title, onClose, children, wide }: {
 }
 
 export const Spinner = () => (
-  <div className="state-box"><Loader2 className="spin" size={26} /></div>
+  <div className="loading-state" role="status" aria-label="Loading">
+    <div className="spinner" />
+  </div>
 );
 export function Empty({ msg }: { msg?: string }) {
   const { t } = useLang();
-  return <div className="state-box"><Inbox size={26} /><p>{msg || t('noData')}</p></div>;
+  return (
+    <div className="empty-state">
+      <div className="empty-ic"><Inbox size={28} /></div>
+      <p className="empty-msg">{msg || t('noData')}</p>
+    </div>
+  );
 }
 export function ErrorBox({ msg, onRetry }: { msg: string; onRetry?: () => void }) {
   const { t } = useLang();
   return (
-    <div className="state-box error">
-      <AlertTriangle size={26} /><p>{msg}</p>
-      {onRetry && <button className="btn" onClick={onRetry}>{t('retry')}</button>}
+    <div className="error-box" role="alert">
+      <AlertTriangle size={17} />
+      <span className="grow">{msg}</span>
+      {onRetry && <button className="btn sm outline" onClick={onRetry}>{t('retry')}</button>}
     </div>
   );
 }
@@ -115,7 +125,7 @@ export function RefPicker({ entity, value, onChange, placeholder, allowEmpty = t
     <div className="ref-picker" ref={boxRef}>
       <button type="button" className="input ref-btn" onClick={() => { setOpen(o => !o); setQ(''); }}>
         <span className={selected ? '' : 'muted'}>{selected ? rowLabel(selected) : (placeholder || t('select'))}</span>
-        <Search size={15} className="muted" />
+        <ChevronDown size={15} className="muted" />
       </button>
       {open && (
         <div className="ref-menu">
@@ -205,9 +215,9 @@ export function Pagination({ page, total, pageSize, onPage, onPageSize }: {
           aria-label={t('perPage')}>
           {[10, 20, 50, 100].map(s => <option key={s} value={s}>{n(s)} {t('perPage')}</option>)}
         </select>
-        <button className="icon-btn" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Prev">
+        <button className="icon-btn sm" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="Prev">
           <ChevronLeft size={17} /></button>
-        <button className="icon-btn" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next">
+        <button className="icon-btn sm" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="Next">
           <ChevronRight size={17} /></button>
       </div>
     </div>

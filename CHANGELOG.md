@@ -4,6 +4,58 @@ All notable changes to MERQO Coaching Management Suite are recorded here.
 The release workflow extracts the section matching the pushed tag
 (`## [x.y.z]`) as the GitHub Release notes.
 
+## [0.2.0] - 2026-12-21
+
+Owner-test build after the v0.1.0 UI review (scored 10/100). Not yet
+production-verified for sale; physical printing, multi-PC LAN, scanner
+hardware and activation on the final build still need owner checks.
+
+### Changed
+- UI rebuilt on the MERQO e-Commerce Suite (ES) design system: ES shell
+  (institute-first sidebar with greeting, collapsible icon rail with
+  tooltips, breadcrumb topbar, command palette), dashboard hero /
+  at-a-glance strip / KPI grid / quick actions / equal-height widgets
+  with internal scroll, and ES table/form/modal styling on every page.
+  Light-only premium palette (no dark theme), Bengali/English with
+  Bengali digits in বাংলা mode, identical layout at 1920/1366/1024/853
+  in expanded and collapsed navigation.
+- Chrome text-clipping defects from the v0.2.0 UI audit baseline
+  (topbar institute crumb, sidebar greeting, MERQO CM lockup sub,
+  collapse label, dashboard widget titles) fixed by wrapping/widening,
+  not by hiding text.
+
+### Added
+- Competitor-gap features (27): guardian message templates with
+  copy-only compose, fee defaulter board with ageing/follow-up stages
+  and promise tracking, absence-streak at-risk list, guardian meeting
+  slots, student progress card + batch progress with teacher remarks,
+  exam seat plan (roll/shuffle/mixed-batch), invigilation duty chart
+  with conflict checks, Code 39 barcode admit entry (keyboard-wedge
+  scanner, plain-text ID always printed), batch waitlist with capacity
+  dashboard, class diary + syllabus coverage, substitution planner,
+  online-class link records, installment plans, scholarships with
+  renewals, item/chapter analysis, alumni + document checklist,
+  enquiry funnel, assets/stock, transport routes, hostel occupancy,
+  complaints, open model-test registration, OMR bubble-sheet entry
+  (keyboard entry, not machine-read), and a data-health check.
+- A4 print suite extended from 16 to 32 documents: fee defaulter list,
+  progress card, batch progress, seat plan, duty chart, waitlist,
+  class diary, scholarship letter, guardian meeting schedule + slip,
+  online class sheet, item analysis, alumni list, OMR bubble sheet,
+  hostel occupancy and transport route list — all Bengali/English,
+  wired to live data in Print Studio and from the gap screens.
+  Admit card now carries a Code 39 barcode with the plain-text
+  admission ID under the bars. Still A4 only; still no ID cards.
+
+### Fixed
+- Print geometry at the ES standard: fixed table layout with explicit
+  column widths (no one-character columns), embedded Hind Siliguri /
+  Source Serif fonts, exact `@page` A4 sizes and margins, screen
+  preview at true paper width, 20mm clear signature space, totals
+  printed once, exam routine landscape, Bengali payment-method labels.
+- Print Studio documents now populate student/payment/exam fields from
+  the selected records instead of rendering blank fields.
+
 ## [0.1.0] - 2026-12-21
 
 First owner-test build. Not yet production-verified for sale.

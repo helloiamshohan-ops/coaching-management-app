@@ -20,7 +20,7 @@ export const LAN_WARNING =
 export class LanHost {
   port: number | null = null;
   private server: http.Server | null = null;
-  constructor(private handler: RpcHandler, private version = '0.1.0') {}
+  constructor(private handler: RpcHandler, private version = '0.2.0') {}
   get hosting(): boolean { return this.server !== null; }
   start(port: number = LAN_PORT): Promise<number> {
     if (this.server) return Promise.resolve(this.port ?? port);

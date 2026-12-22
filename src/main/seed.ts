@@ -2,6 +2,7 @@
 // clearly labelled). Dates are relative to today so dashboards look alive.
 import { type Db, type Row, id as uuid, nowIso, today, hashPassword, tx } from './db';
 import { SEED_ROLES } from '../shared/permissions';
+import { DEFAULT_MESSAGE_TEMPLATES } from './academic';
 
 export function ensureRoles(db: Db, instituteId: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -51,7 +52,16 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
   const P = `s${instituteId.replace(/[^a-z0-9]/gi, '').slice(0, 8)}-`; // id prefix
   const now = nowIso();
   const TABLE: Record<string, string> = { gradeScales: 'grade_scales', feeStructures: 'fee_structures',
-    mcqTests: 'mcq_tests', mcqAttempts: 'mcq_attempts', bookIssues: 'book_issues', leave: 'leave_records' };
+    mcqTests: 'mcq_tests', mcqAttempts: 'mcq_attempts', bookIssues: 'book_issues', leave: 'leave_records',
+    messageTemplates: 'message_templates', feeFollowups: 'fee_followups',
+    reportRemarks: 'report_remarks', seatPlans: 'seat_plans', seatAllocations: 'seat_allocations',
+    examDuties: 'exam_duties', examEntries: 'exam_entries', classDiary: 'class_diary',
+    installmentPlans: 'installment_plans', scholarshipAwards: 'scholarship_awards',
+    meetingSlots: 'meeting_slots', onlineClasses: 'online_classes', stockItems: 'stock_items',
+    stockMoves: 'stock_moves', transportRoutes: 'transport_routes',
+    transportAssignments: 'transport_assignments', hostelRooms: 'hostel_rooms',
+    hostelAllocations: 'hostel_allocations', studentNotes: 'student_notes',
+    studentDocuments: 'student_documents', modelTestRegistrations: 'model_test_registrations' };
   const ins = (entityKey: string, row: Row): string => {
     const table = TABLE[entityKey] ?? entityKey;
     const r: Row = { id: row.id ?? uuid(), institute_id: instituteId, created_at: now, updated_at: now, ...row };
@@ -296,6 +306,203 @@ export function seedSampleData(db: Db, instituteId: string, mainBranchId?: strin
     ins('events', { id: `${P}ev-1`, name: 'Parent Meeting — HSC Batch', kind: 'Parent Meeting', date: d(9),
       branch_id: branchMain, notes: 'Sample event' });
     ins('events', { id: `${P}ev-2`, name: 'Weekly Holiday', kind: 'Holiday', date: d(4), branch_id: branchMain });
+
+    // --- Competitor-gap waves 1-3 sample data (copy-only messages, A4-only) ---
+    DEFAULT_MESSAGE_TEMPLATES.forEach((t, i) => {
+      ins('messageTemplates', { id: `${P}tpl-${i}`, name: t.name, kind: t.kind,
+        lang: t.lang, body: t.body, status: 'Active' });
+    });
+    [4, 9, 14, 19].forEach((si, i) => {
+      ins('feeFollowups', { id: `${P}ff-${i}`, student_id: students[si],
+        invoice_id: `${P}inv-${si}`, date: d(-2 - i), channel: ['Call', 'Message Copied', 'Visit', 'Call'][i],
+        promise_date: [d(0), d(-2), d(3), d(5)][i], promised_amount: tk(si < 14 ? 2000 : 1500),
+        outcome: 'Promised', staff_name: 'Rina Akter', notes: 'Sample follow-up' });
+    });
+    students.slice(0, 3).forEach((studentId, i) => {
+      ins('reportRemarks', { id: `${P}rr-${i}`, student_id: studentId,
+        period_label: 'Current term', from_date: d(-90), to_date: today(),
+        teacher_id: teachers[0], guardian_signature: 1,
+        remark: ['Consistent effort; keep practising numerical problems daily.',
+          'Good progress in theory; needs more timed MCQ practice.',
+          'Improving steadily; revise vector chapter once more.'][i] });
+    });
+    const seatPlan = ins('seatPlans', { id: `${P}sp-1`, name: 'HSC Physics Monthly Test — Seat Plan',
+      exam_id: exam, strategy: 'Mixed Batch', seed: 'demo-seed',
+      rooms_json: JSON.stringify([{ id: rooms[0], name: 'Room 201', rows: 5, cols: 4 }]), status: 'Final' });
+    students.slice(0, 14).forEach((studentId, i) => {
+      ins('seatAllocations', { id: `${P}sa-${i}`, plan_id: seatPlan, exam_id: exam,
+        student_id: studentId, batch_id: batches['hsc-a'], room_id: rooms[0], room_name: 'Room 201',
+        seat_label: `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`,
+        row_no: Math.floor(i / 4) + 1, col_no: (i % 4) + 1 });
+    });
+    ins('examDuties', { id: `${P}duty-1`, exam_id: exam, room_id: rooms[0], room_name: 'Room 201',
+      teacher_id: teachers[1], role: 'Chief Invigilator', status: 'Confirmed' });
+    ins('examDuties', { id: `${P}duty-2`, exam_id: exam, room_id: rooms[0], room_name: 'Room 201',
+      teacher_id: teachers[3], role: 'Invigilator', status: 'Assigned' });
+    students.slice(0, 3).forEach((studentId, i) => {
+      ins('examEntries', { id: `${P}ee-${i}`, exam_id: exam, student_id: studentId,
+        batch_id: batches['hsc-a'], code: `ADM-${String(i + 1).padStart(4, '0')}`,
+        date: d(-5), entered_at: `${d(-5)}T16:0${i}:00`, source: 'Barcode Scan', status: 'Entered' });
+    });
+    [['Nusrat Karim', '01713000001', 'Waiting', 1], ['Hasan Mahmud', '01713000002', 'Waiting', 2],
+     ['Farzana Ahmed', '01713000003', 'Offered', 3]].forEach(([name, phone, status, position], i) => {
+      ins('waitlist', { id: `${P}wl-${i}`, name, phone, batch_id: batches['hsc-a'],
+        position, joined_on: d(-6 + i), offer_expires_on: status === 'Offered' ? d(2) : null,
+        status, notes: 'Sample waitlist entry' });
+    });
+    for (let back = 5; back >= 0; back--) {
+      ins('classDiary', { id: `${P}diary-${back}`, batch_id: batches['hsc-a'], date: d(-back),
+        subject_id: [subjects.phy, subjects.chem, subjects.math][back % 3],
+        teacher_id: teachers[back % 3], chapter_id: chapters[back % chapters.length],
+        topic_taught: ['Vector addition and components', 'Chemical equilibrium basics',
+          'Differentiation rules', 'Newton laws numericals', 'Organic naming practice',
+          'Integration by parts'][back],
+        homework: 'Chapter exercise questions 1-8', homework_due: d(-back + 2),
+        next_topic: 'Problem-solving class', remarks: 'Sample diary entry' });
+    }
+    // One clear absence streak for the at-risk demo.
+    for (const back of [0, 1, 2]) {
+      db.prepare(`UPDATE attendance SET status='Absent' WHERE id=?`).run(`${P}att-${back}-5`);
+    }
+    ins('substitutions', { id: `${P}sub-1`, date: today(), routine_id: `${P}rou-0`,
+      batch_id: batches['hsc-a'], subject_id: subjects.phy,
+      absent_teacher_id: teachers[0], substitute_teacher_id: teachers[5],
+      start_time: '16:00', end_time: '17:30', status: 'Confirmed', notes: 'Sample substitution' });
+    ins('substitutions', { id: `${P}sub-2`, date: d(1), batch_id: batches['ssc-a'],
+      subject_id: subjects.eng, absent_teacher_id: teachers[4], substitute_teacher_id: teachers[3],
+      start_time: '18:00', end_time: '19:30', status: 'Planned', notes: 'Sample substitution' });
+    const plan = ins('installmentPlans', { id: `${P}plan-1`, student_id: students[2],
+      enrollment_id: enrollments[2], category: 'Course Fee', total_amount: tk(15000),
+      installment_count: 3, interval_months: 1, first_due_date: d(-30),
+      branch_id: branchMain, status: 'Active', notes: 'Sample installment plan' });
+    [0, 1, 2].forEach((i) => {
+      ins('invoices', { id: `${P}inst-inv-${i}`, invoice_no: `INV-INST-${String(i + 1).padStart(4, '0')}`,
+        student_id: students[2], enrollment_id: enrollments[2], category: 'Course Fee',
+        period: period(i - 1), amount: tk(5000), discount: 0, fine: 0,
+        paid: i === 0 ? tk(5000) : 0, due_date: d(-30 + i * 30),
+        installment_plan_id: plan, installment_no: i + 1, branch_id: branchMain,
+        status: i === 0 ? 'Paid' : 'Unpaid', notes: `Installment ${i + 1} of 3` });
+    });
+    const merit = ins('scholarships', { id: `${P}sch-1`, name: 'Merit Scholarship (Half Fee)',
+      kind: 'Merit', value_type: 'Percent', value_pct: 50, value_amount: 0,
+      max_recipients: 10, budget_cap: tk(100000), criteria: 'Top merit position in monthly test',
+      valid_from: d(-60), valid_to: d(300), status: 'Active' });
+    const need = ins('scholarships', { id: `${P}sch-2`, name: 'Need-Based Support',
+      kind: 'Need Based', value_type: 'Fixed Amount', value_pct: 0, value_amount: tk(500),
+      max_recipients: 20, budget_cap: tk(60000), criteria: 'Guardian income review by owner',
+      valid_from: d(-60), valid_to: d(300), status: 'Active' });
+    ins('scholarshipAwards', { id: `${P}awd-1`, student_id: students[0], scholarship_id: merit,
+      enrollment_id: enrollments[0], approved_by: 'Demo Owner', reference_fee: tk(2000),
+      value_amount: tk(1000), start_date: d(-30), end_date: d(25), status: 'Active' });
+    ins('scholarshipAwards', { id: `${P}awd-2`, student_id: students[6], scholarship_id: need,
+      enrollment_id: enrollments[6], approved_by: 'Demo Owner', reference_fee: tk(2000),
+      value_amount: tk(500), start_date: d(-30), end_date: d(240), status: 'Active' });
+    const meeting = ins('meetings', { id: `${P}meet-1`, name: 'Guardian Meeting — HSC Physics A',
+      batch_id: batches['hsc-a'], course_id: courses.hsc, date: d(9), start_time: '16:00',
+      venue: 'Room 201', agenda: 'Progress, attendance and fee update', status: 'Scheduled' });
+    students.slice(0, 6).forEach((studentId, i) => {
+      ins('meetingSlots', { id: `${P}slot-${i}`, meeting_id: meeting, student_id: studentId,
+        guardian_id: guardians[i % guardians.length],
+        guardian_name: GUARDIAN_NAMES[i % GUARDIAN_NAMES.length],
+        guardian_phone: `017120000${String((i % guardians.length) + 1).padStart(2, '0')}`,
+        slot_time: `16:${String(i * 10).padStart(2, '0')}`,
+        status: i < 2 ? 'Confirmed' : 'Invited' });
+    });
+    ins('onlineClasses', { id: `${P}oc-1`, name: 'Physics Vector Revision (Online)',
+      batch_id: batches['hsc-a'], subject_id: subjects.phy, teacher_id: teachers[0],
+      platform: 'Zoom', link: 'https://zoom.us/j/1234567890', meeting_id: '123 456 7890',
+      passcode_note: 'Shared with batch guardians', scheduled_date: d(1), scheduled_time: '20:00',
+      status: 'Scheduled', notes: 'Link record only — class runs on Zoom' });
+    ins('onlineClasses', { id: `${P}oc-2`, name: 'IELTS Speaking Practice (Online)',
+      batch_id: batches['ielts-a'], subject_id: subjects.eng, teacher_id: teachers[4],
+      platform: 'Google Meet', link: 'https://meet.google.com/abc-defg-hij',
+      scheduled_date: d(2), scheduled_time: '21:00', status: 'Scheduled' });
+    ins('onlineClasses', { id: `${P}oc-3`, name: 'Chemistry Recorded Revision',
+      batch_id: batches['hsc-b'], subject_id: subjects.chem, teacher_id: teachers[1],
+      platform: 'YouTube', link: 'https://youtube.com/watch?v=sample',
+      recording_link: 'https://youtube.com/watch?v=sample',
+      scheduled_date: d(-3), scheduled_time: '20:00', status: 'Completed' });
+    ins('alumni', { id: `${P}alum-1`, student_id: students[0], completion_year: new Date().getFullYear() - 1,
+      result_achieved: 'BUET admission', institution_now: 'BUET', designation: 'CSE student',
+      phone: '01612000001', consent_publish: 1, success_story: 1, status: 'Active',
+      notes: 'Sample alumni success story' });
+    ins('alumni', { id: `${P}alum-2`, student_id: students[1], completion_year: new Date().getFullYear() - 1,
+      result_achieved: 'Dhaka Medical College admission', institution_now: 'Dhaka Medical College',
+      designation: 'MBBS student', phone: '01612000002', consent_publish: 1, success_story: 1,
+      status: 'Active', notes: 'Sample alumni success story' });
+    // MCQ attempt answers so chapter/item analysis has real data.
+    students.slice(0, 5).forEach((_studentId, i) => {
+      const responses: Record<string, number> = {};
+      questionIds.forEach((qid, qi) => { responses[qid] = (qi + i) % 4; });
+      db.prepare(`UPDATE mcq_attempts SET answers=? WHERE id=?`)
+        .run(JSON.stringify({ responses, source: 'sample' }), `${P}attm-${i}`);
+    });
+    db.prepare(`UPDATE enquiries SET followup_date=? WHERE id=?`).run(d(-2), `${P}enq-0`);
+    [['Projector — Room 201', 'Projector', 'PRJ-1001', 65000, rooms[0]],
+     ['Desktop Computer — Office', 'Computer', 'PC-2001', 55000, rooms[3]],
+     ['Printer — Office', 'Printer', 'PRN-3001', 28000, rooms[0]],
+     ['Whiteboard — Room 202', 'Furniture', 'WB-4001', 12000, rooms[1]]].forEach(
+      ([name, category, serial, cost, room], i) => {
+        ins('assets', { id: `${P}asset-${i}`, name, category, serial_no: serial,
+          purchase_date: d(-300 + i * 40), purchase_cost: tk(Number(cost)),
+          warranty_end: d(40 + i * 90), room_id: room, assigned_to: 'Office',
+          status: 'In Use', maintenance_note: 'Sample asset' });
+      });
+    const sheets = ins('stockItems', { id: `${P}stock-1`, name: 'Physics Lecture Sheet Set',
+      category: 'Lecture Sheet', unit: 'set', low_stock_level: 50, unit_cost: tk(120), status: 'Active' });
+    const paper = ins('stockItems', { id: `${P}stock-2`, name: 'A4 Exam Paper',
+      category: 'Exam Paper', unit: 'ream', low_stock_level: 5, unit_cost: tk(450), status: 'Active' });
+    const marker = ins('stockItems', { id: `${P}stock-3`, name: 'Whiteboard Marker',
+      category: 'Stationery', unit: 'piece', low_stock_level: 12, unit_cost: tk(60), status: 'Active' });
+    ins('stockMoves', { id: `${P}sm-1`, item_id: sheets, date: d(-20), kind: 'Stock In', quantity: 200, reason: 'Printed for HSC batch' });
+    ins('stockMoves', { id: `${P}sm-2`, item_id: sheets, date: d(-5), kind: 'Stock Out', quantity: 165, reason: 'Issued to HSC Physics A' });
+    ins('stockMoves', { id: `${P}sm-3`, item_id: paper, date: d(-15), kind: 'Stock In', quantity: 20, reason: 'Monthly purchase' });
+    ins('stockMoves', { id: `${P}sm-4`, item_id: paper, date: d(-4), kind: 'Stock Out', quantity: 6, reason: 'Monthly test printing' });
+    ins('stockMoves', { id: `${P}sm-5`, item_id: marker, date: d(-10), kind: 'Stock In', quantity: 36, reason: 'Stationery purchase' });
+    ins('stockMoves', { id: `${P}sm-6`, item_id: marker, date: d(-2), kind: 'Stock Out', quantity: 10, reason: 'Classroom issue' });
+    const vehicle = ins('vehicles', { id: `${P}veh-1`, name: 'Microbus 1', plate_no: 'DHAKA-METRO-CHA-11-2233',
+      driver_name: 'Md. Jalal Uddin', driver_phone: '01813000001', capacity: 12, status: 'Active' });
+    const route = ins('transportRoutes', { id: `${P}route-1`, name: 'Mirpur 10 — Pallabi — Mirpur 12',
+      vehicle_id: vehicle, stops: 'Mirpur 10, Mirpur 11, Pallabi, Mirpur 12',
+      monthly_fee: tk(1200), status: 'Active' });
+    students.slice(0, 4).forEach((studentId, i) => {
+      ins('transportAssignments', { id: `${P}ta-${i}`, student_id: studentId, route_id: route,
+        pickup_point: ['Mirpur 10', 'Mirpur 11', 'Pallabi', 'Mirpur 12'][i],
+        start_date: d(-60), status: 'Active' });
+    });
+    const hostelRoom = ins('hostelRooms', { id: `${P}hr-1`, building: 'Main Hostel', name: 'Room H-101',
+      beds: 4, monthly_rent: tk(3500), status: 'Available' });
+    ins('hostelRooms', { id: `${P}hr-2`, building: 'Main Hostel', name: 'Room H-102',
+      beds: 4, monthly_rent: tk(3500), status: 'Available' });
+    students.slice(4, 6).forEach((studentId, i) => {
+      ins('hostelAllocations', { id: `${P}ha-${i}`, student_id: studentId, room_id: hostelRoom,
+        bed_label: `B${i + 1}`, from_date: d(-45), status: 'Active' });
+    });
+    ins('studentNotes', { id: `${P}sn-1`, student_id: students[5], kind: 'Guardian Communication',
+      date: d(-1), note: 'Guardian informed about three-day absence; promised to send medical note.',
+      recorded_by: 'Rina Akter', visibility: 'Staff Only', status: 'Open' });
+    ins('studentNotes', { id: `${P}sn-2`, student_id: students[0], kind: 'Achievement',
+      date: d(-6), note: 'First position in physics monthly test.', recorded_by: 'Engr. Kamrul Hasan',
+      visibility: 'Guardian Visible', status: 'Resolved' });
+    ins('complaints', { id: `${P}comp-1`, name: 'Abdul Karim', phone: '01712000001',
+      student_id: students[0], batch_id: batches['hsc-a'], category: 'Routine',
+      description: 'Request to move Saturday class earlier.', date: d(-4),
+      assigned_to: 'Rezaul Karim', followup_date: d(-1), status: 'In Progress' });
+    ins('complaints', { id: `${P}comp-2`, name: 'Mohammad Selim', phone: '01712000002',
+      student_id: students[1], batch_id: batches['hsc-a'], category: 'Facility',
+      description: 'Fan noise in Room 201.', date: d(-8), assigned_to: 'Rezaul Karim',
+      followup_date: d(-5), resolution: 'Fan serviced.', status: 'Resolved' });
+    ['Photo', 'Birth Certificate', 'SSC Certificate', 'Transcript', 'Guardian NID'].forEach((kind, i) => {
+      ins('studentDocuments', { id: `${P}doc-${i}`, student_id: students[0], document_kind: kind,
+        status: i < 4 ? 'Received' : 'Missing', received_on: i < 4 ? d(-100) : null,
+        file_path: '', notes: 'Sample checklist' });
+    });
+    students.slice(14, 17).forEach((studentId, i) => {
+      ins('modelTestRegistrations', { id: `${P}mtr-${i}`, exam_id: `${P}exm-2`, student_id: studentId,
+        name: STUDENT_NAMES[14 + i], phone: `016120000${15 + i}`, guardian_phone: '01712000005',
+        institution: 'Mirpur Bangla High School', roll: `MT-${String(i + 1).padStart(3, '0')}`,
+        fee: tk(300), status: 'Registered', notes: 'Sample open model-test registration' });
+    });
     return { seeded: true, instituteId };
   });
 }

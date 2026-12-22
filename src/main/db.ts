@@ -10,7 +10,9 @@ import { ENTITIES, type Entity } from '../shared/entities';
 
 export type Db = DatabaseSync;
 export type Row = Record<string, any>;
-export const SCHEMA_VERSION = 1;
+// v2: competitor-gap waves 1-3 entities (additive tables/columns only;
+// ensureSchema creates them on open, so v1 databases upgrade in place).
+export const SCHEMA_VERSION = 2;
 
 export class ApiError extends Error {
   code?: string; matches?: unknown[];

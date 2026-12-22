@@ -77,12 +77,14 @@ export function MerqoMark({ size, className, tile = true }: {
   );
 }
 
-/** Mark + 'Merqo CM' + 'MERQO COACHING MANAGEMENT SUITE' lockup. */
-export function MerqoLockup({ size = 44, sub }: {
-  size?: number; sub?: string;
+/** Mark + 'Merqo CM' + 'MERQO COACHING MANAGEMENT SUITE' lockup.
+ *  `dark` = ES on-dark variant (white wordmark, gold sub) for the
+ *  emerald sidebar footer / auth brand panel. */
+export function MerqoLockup({ size = 44, sub, dark }: {
+  size?: number; sub?: string; dark?: boolean;
 }) {
   return (
-    <span className="merqo-lockup">
+    <span className={`merqo-lockup${dark ? ' on-dark' : ''}`}>
       <MerqoMark size={size} />
       <span className="merqo-lockup-text">
         <b>Merqo CM</b>

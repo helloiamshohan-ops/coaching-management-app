@@ -1,7 +1,9 @@
 // MERQO Coaching Management Suite (Merqo CM) — A4 print documents.
 //
-// Pure HTML-string builders: no Electron, DB or filesystem dependency, so the
-// service layer can call renderPrintDocument() and hand the result to a
+// Pure HTML-string builders: no Electron or DB dependency (the only fs use
+// is reading the bundled @fontsource woff2 files to embed @font-face, like
+// Merqo ES, so Bengali prints identically on PCs without Bengali fonts), so
+// the service layer can call renderPrintDocument() and hand the result to a
 // hidden BrowserWindow (printToPDF / webContents.print) or the renderer's
 // print preview iframe. All CSS is inline; documents work fully offline.
 //
@@ -25,6 +27,9 @@
 //    service layer must check the caller's RBAC permission before setting
 //    authorized; this module fails closed on its own as a second line.
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
 export type PrintLang = 'en' | 'bn';
 
 export type PrintKind =
@@ -43,13 +48,34 @@ export type PrintKind =
   | 'marksheet'
   | 'merit-list'
   | 'salary-slip'
-  | 'certificate';
+  | 'certificate'
+  | 'defaulter-list'
+  | 'progress-card'
+  | 'batch-progress'
+  | 'seat-plan'
+  | 'duty-chart'
+  | 'waitlist'
+  | 'class-diary'
+  | 'scholarship-letter'
+  | 'meeting-schedule'
+  | 'meeting-slip'
+  | 'online-class-sheet'
+  | 'item-analysis'
+  | 'alumni-list'
+  | 'omr-sheet'
+  | 'hostel-occupancy'
+  | 'transport-route';
 
 export const PRINT_KINDS: PrintKind[] = [
   'admission-form', 'admission-receipt', 'payment-receipt', 'fee-invoice',
   'due-statement', 'attendance-sheet', 'class-routine', 'exam-routine',
   'question-paper', 'answer-sheet', 'answer-key', 'admit-card',
   'marksheet', 'merit-list', 'salary-slip', 'certificate',
+  'defaulter-list', 'progress-card', 'batch-progress', 'seat-plan',
+  'duty-chart', 'waitlist', 'class-diary', 'scholarship-letter',
+  'meeting-schedule', 'meeting-slip', 'online-class-sheet',
+  'item-analysis', 'alumni-list', 'omr-sheet', 'hostel-occupancy',
+  'transport-route',
 ];
 
 export interface InstituteInfo {
@@ -240,6 +266,57 @@ export function merqoMarkSvg(size = 54): string {
     + `<g transform="translate(27.9,62.3) scale(0.78125)">${paths.join('')}</g></svg>`;
 }
 
+// ------------------------------------------------------- embedded fonts
+// Print HTML is standalone (iframe srcDoc / print window), so renderer
+// @font-face rules do not apply. Embed Hind Siliguri 400/700 (Bengali +
+// Latin) and Source Serif 4 (headings) as base64 from the Vite build output
+// (dist/assets, shipped via electron-builder "dist/**"), mirroring Merqo ES.
+// Missing assets (tests before a renderer build) fall back to the installed
+// font stack, Hind Siliguri first. Cached after first read.
+const PRINT_FONT_SUBSETS: { family: string; file: RegExp; weight: number; range: string }[] = [
+  { family: 'Hind Siliguri', file: /^hind-siliguri-bengali-400-normal-.*\.woff2$/, weight: 400,
+    range: 'U+0951-0952,U+0964-0965,U+0980-09FE,U+1CD0,U+1CD2,U+1CD5-1CD6,U+1CD8,U+1CE1,U+1CEA,U+1CED,U+1CF2,U+1CF5-1CF7,U+200C-200D,U+20B9,U+25CC,U+A8F1' },
+  { family: 'Hind Siliguri', file: /^hind-siliguri-bengali-700-normal-.*\.woff2$/, weight: 700,
+    range: 'U+0951-0952,U+0964-0965,U+0980-09FE,U+1CD0,U+1CD2,U+1CD5-1CD6,U+1CD8,U+1CE1,U+1CEA,U+1CED,U+1CF2,U+1CF5-1CF7,U+200C-200D,U+20B9,U+25CC,U+A8F1' },
+  { family: 'Hind Siliguri', file: /^hind-siliguri-latin-400-normal-.*\.woff2$/, weight: 400,
+    range: 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD' },
+  { family: 'Hind Siliguri', file: /^hind-siliguri-latin-700-normal-.*\.woff2$/, weight: 700,
+    range: 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD' },
+  { family: 'Source Serif 4', file: /^source-serif-4-latin-400-normal-.*\.woff2$/, weight: 400,
+    range: 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD' },
+  { family: 'Source Serif 4', file: /^source-serif-4-latin-700-normal-.*\.woff2$/, weight: 700,
+    range: 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD' },
+];
+let printFontCssCache: string | null = null;
+function printFontCss(): string {
+  if (printFontCssCache !== null) return printFontCssCache;
+  printFontCssCache = '';
+  try {
+    // dist-electron/main/print.js and src/main/print.ts both sit two levels
+    // below the project root; cwd fallback covers other launch layouts.
+    const candidates = [
+      path.join(__dirname, '..', '..', 'dist', 'assets'),
+      path.join(process.cwd(), 'dist', 'assets'),
+    ];
+    for (const dir of candidates) {
+      let names: string[];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      const rules: string[] = [];
+      for (const subset of PRINT_FONT_SUBSETS) {
+        const name = names.find((n) => subset.file.test(n));
+        if (!name) continue;
+        const b64 = fs.readFileSync(path.join(dir, name)).toString('base64');
+        rules.push(`@font-face{font-family:'${subset.family}';font-style:normal;`
+          + `font-weight:${subset.weight};font-display:swap;`
+          + `src:url(data:font/woff2;base64,${b64}) format('woff2');`
+          + `unicode-range:${subset.range}}`);
+      }
+      if (rules.length) { printFontCssCache = rules.join('\n'); break; }
+    }
+  } catch { printFontCssCache = ''; }
+  return printFontCssCache;
+}
+
 // ------------------------------------------------------------------ labels
 
 const L = {
@@ -252,6 +329,17 @@ const L = {
     'answer-key': 'Answer Key', 'admit-card': 'Admit Card',
     marksheet: 'Marksheet', 'merit-list': 'Merit List',
     'salary-slip': 'Salary Slip', certificate: 'Certificate',
+    'defaulter-list': 'Fee Defaulter List', 'progress-card': 'Progress Card',
+    'batch-progress': 'Batch Progress Report', 'seat-plan': 'Exam Seat Plan',
+    'duty-chart': 'Invigilation Duty Chart', waitlist: 'Batch Waitlist',
+    'class-diary': 'Class Diary', 'scholarship-letter': 'Scholarship Letter',
+    'meeting-schedule': 'Guardian Meeting Schedule',
+    'meeting-slip': 'Guardian Meeting Slip',
+    'online-class-sheet': 'Online Class Sheet',
+    'item-analysis': 'Question Item Analysis',
+    'alumni-list': 'Alumni List', 'omr-sheet': 'OMR Bubble Sheet',
+    'hostel-occupancy': 'Hostel Occupancy',
+    'transport-route': 'Transport Route List',
     student: 'Student', guardian: 'Guardian', teacher: 'Teacher', staff: 'Staff',
     name: 'Name', roll: 'Roll', phone: 'Phone', email: 'Email', address: 'Address',
     course: 'Course', batch: 'Batch', session: 'Session', subject: 'Subject',
@@ -278,7 +366,7 @@ const L = {
     earnings: 'Earnings', deductions: 'Deductions', base: 'Base Salary',
     bonus: 'Bonus / Allowance', deduction: 'Deduction', netPayable: 'Net Payable',
     designation: 'Designation', department: 'Department', branch: 'Branch',
-    printedOn: 'Printed on', pageFooter: 'MERQO Coaching Management Suite',
+    printedOn: 'Printed on', pageFooter: 'MERQO Coaching Management Suite — A Product Of MERQO Online',
     confidential: 'CONFIDENTIAL', protectedTitle: 'Protected Document',
     protectedBody: 'The answer key is a protected document. It can only be printed by a user with the answer-key permission. No answers are included in this printout.',
     answer: 'Answer', explanation: 'Explanation', correctOption: 'Correct Option',
@@ -286,6 +374,29 @@ const L = {
     issuedOn: 'Issued on', seal: 'Seal', noRecords: 'No records.',
     classes: 'Classes / Hours / Students', salaryModel: 'Salary Model',
     previousDue: 'Previous Due', balanceDue: 'Balance Due',
+    guardianPhone: 'Guardian Phone', ageing: 'Ageing (days)', stage: 'Follow-up Stage',
+    promiseDate: 'Promise Date', invoices: 'Invoices', asOf: 'As of',
+    attendancePct: 'Attendance', overallPct: 'Overall', weakSubject: 'Weakest Subject',
+    presentFull: 'Present', absentFull: 'Absent', lateFull: 'Late',
+    leaveFull: 'Leave', excusedFull: 'Excused', seat: 'Seat', duty: 'Duty',
+    position: 'Position', joinedOn: 'Joined On', offerExpires: 'Offer Expires',
+    topic: 'Topic Taught', homework: 'Homework', homeworkDue: 'Homework Due',
+    nextTopic: 'Next Topic', chapter: 'Chapter', scheme: 'Scholarship Scheme',
+    awardValue: 'Award Value', validFrom: 'Valid From', validTo: 'Valid To',
+    approvedBy: 'Approved By', venue: 'Venue', agenda: 'Agenda',
+    slotTime: 'Slot Time', platform: 'Platform', link: 'Class Link',
+    correct: 'Correct', wrong: 'Wrong', unanswered: 'Blank',
+    correctPct: 'Correct %', mostChosenWrong: 'Most Chosen Wrong',
+    completionYear: 'Completion Year', institutionNow: 'Institution / Company Now',
+    designationNow: 'Designation / Course', consent: 'Publish Consent',
+    yes: 'Yes', no: 'No', beds: 'Beds', occupied: 'Occupied', freeBeds: 'Free Beds',
+    building: 'Building', bed: 'Bed', route: 'Route', vehicle: 'Vehicle',
+    driver: 'Driver', pickup: 'Pickup Point', capacity: 'Capacity',
+    assigned: 'Assigned', seatsFree: 'Seats Free', stops: 'Stops',
+    barcodeId: 'Admission ID (barcode)', omrNote: 'Fill one circle per question fully with a dark pen. This sheet is entered by keyboard in MERQO CM; it is not machine-read.',
+    scholarshipBody: 'has been awarded the scholarship below. The award is applied to the fee invoices for the validity period shown, subject to the institute rules.',
+    meetingInvite: 'You are invited to meet the teachers about your child at the time below. Please bring this slip.',
+    weakChapters: 'Weak chapters (below 50% accuracy)', accuracy: 'Accuracy',
     optionLetters: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
     days: { Saturday: 'Saturday', Sunday: 'Sunday', Monday: 'Monday', Tuesday: 'Tuesday', Wednesday: 'Wednesday', Thursday: 'Thursday', Friday: 'Friday' } as Record<string, string>,
   },
@@ -298,6 +409,17 @@ const L = {
     'answer-key': 'উত্তরমালা', 'admit-card': 'প্রবেশপত্র',
     marksheet: 'মার্কশিট', 'merit-list': 'মেধা তালিকা',
     'salary-slip': 'বেতনের স্লিপ', certificate: 'সার্টিফিকেট',
+    'defaulter-list': 'বকেয়া আদায় তালিকা', 'progress-card': 'অগ্রগতি কার্ড',
+    'batch-progress': 'ব্যাচ অগ্রগতি প্রতিবেদন', 'seat-plan': 'পরীক্ষার আসন পরিকল্পনা',
+    'duty-chart': 'পরিদর্শক দায়িত্ব তালিকা', waitlist: 'ব্যাচের অপেক্ষমাণ তালিকা',
+    'class-diary': 'ক্লাস ডায়েরি', 'scholarship-letter': 'বৃত্তির চিঠি',
+    'meeting-schedule': 'অভিভাবক সভার সময়সূচি',
+    'meeting-slip': 'অভিভাবক সভার স্লিপ',
+    'online-class-sheet': 'অনলাইন ক্লাসের তালিকা',
+    'item-analysis': 'প্রশ্ন বিশ্লেষণ',
+    'alumni-list': 'প্রাক্তন শিক্ষার্থী তালিকা', 'omr-sheet': 'ওএমআর বাবল শিট',
+    'hostel-occupancy': 'হোস্টেল আসন অবস্থা',
+    'transport-route': 'পরিবহন রুট তালিকা',
     student: 'শিক্ষার্থী', guardian: 'অভিভাবক', teacher: 'শিক্ষক', staff: 'স্টাফ',
     name: 'নাম', roll: 'রোল', phone: 'মোবাইল', email: 'ইমেইল', address: 'ঠিকানা',
     course: 'কোর্স', batch: 'ব্যাচ', session: 'সেশন', subject: 'বিষয়',
@@ -324,7 +446,7 @@ const L = {
     earnings: 'আয়', deductions: 'কর্তন', base: 'মূল বেতন',
     bonus: 'বোনাস / ভাতা', deduction: 'কর্তন', netPayable: 'নিট প্রদেয়',
     designation: 'পদবি', department: 'বিভাগ', branch: 'শাখা',
-    printedOn: 'ছাপার তারিখ', pageFooter: 'MERQO Coaching Management Suite',
+    printedOn: 'ছাপার তারিখ', pageFooter: 'MERQO Coaching Management Suite — A Product Of MERQO Online',
     confidential: 'গোপনীয়', protectedTitle: 'সংরক্ষিত ডকুমেন্ট',
     protectedBody: 'উত্তরমালা একটি সংরক্ষিত ডকুমেন্ট। শুধু উত্তরমালার অনুমতিপ্রাপ্ত ব্যবহারকারী এটি ছাপতে পারবেন। এই ছাপায় কোনো উত্তর নেই।',
     answer: 'উত্তর', explanation: 'ব্যাখ্যা', correctOption: 'সঠিক অপশন',
@@ -332,6 +454,29 @@ const L = {
     issuedOn: 'প্রদানের তারিখ', seal: 'সিল', noRecords: 'কোনো রেকর্ড নেই।',
     classes: 'ক্লাস / ঘণ্টা / শিক্ষার্থী', salaryModel: 'বেতন মডেল',
     previousDue: 'পূর্বের বকেয়া', balanceDue: 'অবশিষ্ট বকেয়া',
+    guardianPhone: 'অভিভাবকের মোবাইল', ageing: 'বকেয়ার বয়স (দিন)', stage: 'ফলো-আপ ধাপ',
+    promiseDate: 'প্রতিশ্রুতির তারিখ', invoices: 'বিল সংখ্যা', asOf: 'তারিখ পর্যন্ত',
+    attendancePct: 'উপস্থিতি', overallPct: 'সামগ্রিক', weakSubject: 'দুর্বলতম বিষয়',
+    presentFull: 'উপস্থিত', absentFull: 'অনুপস্থিত', lateFull: 'দেরি',
+    leaveFull: 'ছুটি', excusedFull: 'মাফ', seat: 'আসন', duty: 'দায়িত্ব',
+    position: 'ক্রম', joinedOn: 'যোগ দেওয়ার তারিখ', offerExpires: 'অফারের শেষ তারিখ',
+    topic: 'পড়ানো বিষয়', homework: 'বাড়ির কাজ', homeworkDue: 'বাড়ির কাজ জমা',
+    nextTopic: 'পরের বিষয়', chapter: 'অধ্যায়', scheme: 'বৃত্তির প্রকল্প',
+    awardValue: 'বৃত্তির পরিমাণ', validFrom: 'কার্যকর শুরু', validTo: 'কার্যকর শেষ',
+    approvedBy: 'অনুমোদনকারী', venue: 'স্থান', agenda: 'আলোচ্যসূচি',
+    slotTime: 'নির্ধারিত সময়', platform: 'প্ল্যাটফর্ম', link: 'ক্লাসের লিংক',
+    correct: 'সঠিক', wrong: 'ভুল', unanswered: 'খালি',
+    correctPct: 'সঠিক %', mostChosenWrong: 'সবচেয়ে বেশি বাছাই করা ভুল',
+    completionYear: 'সমাপ্তির বছর', institutionNow: 'বর্তমান প্রতিষ্ঠান',
+    designationNow: 'পদবি / কোর্স', consent: 'প্রকাশের সম্মতি',
+    yes: 'হ্যাঁ', no: 'না', beds: 'শয্যা', occupied: 'ভর্তি', freeBeds: 'খালি শয্যা',
+    building: 'ভবন', bed: 'শয্যা', route: 'রুট', vehicle: 'যানবাহন',
+    driver: 'চালক', pickup: 'ওঠার স্থান', capacity: 'আসন সংখ্যা',
+    assigned: 'বরাদ্দ', seatsFree: 'খালি আসন', stops: 'স্টপসমূহ',
+    barcodeId: 'ভর্তি আইডি (বারকোড)', omrNote: 'প্রতিটি প্রশ্নে গাঢ় কলমে একটি বৃত্ত পুরোপুরি ভরাট করুন। এই শিট MERQO CM-এ কীবোর্ডে তোলা হয়; মেশিনে পড়া হয় না।',
+    scholarshipBody: 'নিচের বৃত্তি পেয়েছেন। প্রতিষ্ঠানের নিয়ম অনুযায়ী উল্লেখিত মেয়াদে ফি বিলে এই বৃত্তি প্রয়োগ হবে।',
+    meetingInvite: 'নিচের সময়ে আপনার সন্তানের বিষয়ে শিক্ষকদের সঙ্গে দেখা করার জন্য আমন্ত্রণ জানানো হচ্ছে। অনুগ্রহ করে এই স্লিপটি সঙ্গে আনুন।',
+    weakChapters: 'দুর্বল অধ্যায় (৫০%-এর নিচে নির্ভুলতা)', accuracy: 'নির্ভুলতা',
     optionLetters: ['ক', 'খ', 'গ', 'ঘ', 'ঙ', 'চ', 'ছ', 'জ'],
     days: { Saturday: 'শনিবার', Sunday: 'রবিবার', Monday: 'সোমবার', Tuesday: 'মঙ্গলবার', Wednesday: 'বুধবার', Thursday: 'বৃহস্পতিবার', Friday: 'শুক্রবার' } as Record<string, string>,
   },
@@ -365,64 +510,89 @@ const AMBER = '#C9A227'; // gold accent
 const TEAL = '#0E9F8A';
 
 const LANDSCAPE_KINDS: PrintKind[] = [
-  'attendance-sheet', 'class-routine', 'merit-list', 'certificate',
+  'attendance-sheet', 'class-routine', 'exam-routine', 'merit-list', 'certificate',
+  'defaulter-list', 'batch-progress', 'seat-plan', 'class-diary',
+  'online-class-sheet', 'item-analysis', 'alumni-list', 'hostel-occupancy',
+  'transport-route',
 ];
 
 function css(orientation: 'portrait' | 'landscape'): string {
-  const page = orientation === 'landscape'
+  const landscape = orientation === 'landscape';
+  const page = landscape
     ? 'size:297mm 210mm;margin:10mm 10mm 12mm 10mm'
     : 'size:210mm 297mm;margin:14mm 12mm 16mm 12mm';
+  // Screen preview (Print Studio iframe) must show the same paper geometry
+  // as print: exact page width, exact margins as padding (Merqo ES rule).
+  const screen = landscape
+    ? 'max-width:297mm;padding:10mm 10mm 12mm'
+    : 'max-width:210mm;padding:14mm 12mm 16mm';
   return `
+${printFontCss()}
 *{box-sizing:border-box}
 @page{${page}}
 html,body{margin:0;padding:0}
 body{font-family:'Hind Siliguri','Nirmala UI','Noto Sans Bengali','Segoe UI',Arial,sans-serif;
  color:#12271f;font-size:11pt;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-h1,h2,h3{font-family:'Hind Siliguri','Nirmala UI',Georgia,serif;margin:0}
+@media screen{html{background:#dfe8e3}
+ body{${screen};margin:0 auto;background:#fff;box-shadow:0 0 0 1px #c4d4cb}}
+h1,h2,h3{font-family:'Source Serif 4','Hind Siliguri','Nirmala UI',Georgia,serif;margin:0}
 .wrap{width:100%;max-width:100%}
 header.inst{display:flex;align-items:center;gap:14px;border-bottom:3px solid ${NAVY};
- padding-bottom:10px;margin-bottom:14px}
+ padding-bottom:8px;margin-bottom:10px;break-inside:avoid}
 header.inst .logo{flex:0 0 auto;line-height:0}
-header.inst .logo img{width:58px;height:58px;object-fit:contain}
+header.inst .logo img{max-width:24mm;max-height:16mm;width:auto;height:auto;object-fit:contain}
 header.inst .who{flex:1 1 auto;min-width:0}
-header.inst .iname{font-size:20pt;font-weight:700;color:${NAVY};overflow-wrap:anywhere}
-header.inst .imeta{font-size:9.5pt;color:#3d5a4d;overflow-wrap:anywhere}
+header.inst .iname{font-family:'Source Serif 4','Hind Siliguri','Nirmala UI',Georgia,serif;
+ font-size:19pt;font-weight:700;line-height:1.25;color:${NAVY};overflow-wrap:break-word}
+header.inst .imeta{font-size:9.5pt;color:#3d5a4d;overflow-wrap:break-word}
 header.inst .branch{font-size:9.5pt;font-weight:700;color:${TEAL}}
-.doctitle{text-align:center;margin:4px 0 14px}
-.doctitle h1{display:inline-block;font-size:16pt;color:#fff;background:${NAVY};
- padding:5px 26px;border-radius:4px;border-bottom:3px solid ${AMBER}}
-.meta{display:flex;flex-wrap:wrap;gap:6px 28px;margin-bottom:12px;font-size:10.5pt}
+.doctitle{text-align:center;margin:2px 0 10px;break-inside:avoid;break-after:avoid}
+.doctitle h1{display:inline-block;max-width:100%;font-size:16pt;line-height:1.3;color:#fff;
+ background:${NAVY};padding:5px 26px;border-radius:4px;border-bottom:3px solid ${AMBER};
+ overflow-wrap:break-word}
+.meta{display:flex;flex-wrap:wrap;gap:6px 28px;margin-bottom:9px;font-size:10.5pt;break-inside:avoid}
+.meta span{min-width:0;overflow-wrap:break-word}
 .meta b{color:${NAVY}}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 28px;margin-bottom:12px}
-.grid .f{border-bottom:1px dotted #8fb3a4;padding-bottom:3px;min-height:22px;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 28px;margin-bottom:12px}
+.grid .f{border-bottom:1px dotted #8fb3a4;padding-bottom:3px;min-height:22px;
+ overflow-wrap:break-word;break-inside:avoid}
 .grid .f b{color:${NAVY}}
 .grid .wide{grid-column:1/-1}
-table{width:100%;border-collapse:collapse;margin:10px 0 14px;font-size:10.5pt}
-th,td{border:1px solid #b7d3c8;padding:6px 8px;vertical-align:top;overflow-wrap:anywhere}
+/* Fixed layout + explicit colgroup widths (Merqo ES rule): auto layout with
+   anywhere-wrapping crushed narrow columns to one character per line. */
+table{width:100%;border-collapse:collapse;table-layout:fixed;margin:8px 0 10px;font-size:10pt;line-height:1.35}
+table.dense{font-size:9pt}
+table.dense th,table.dense td{padding:2px 5px}
+table.xdense{font-size:8.5pt}
+table.xdense th,table.xdense td{padding:1.5px 4px}
+th,td{border:1px solid #b7d3c8;padding:5px 7px;vertical-align:top;overflow-wrap:break-word}
 th{background:${NAVY};color:#fff;text-align:left;font-weight:700}
 td.num,th.num{text-align:right;white-space:nowrap}
 td.ctr,th.ctr{text-align:center}
 tr{break-inside:avoid}
 thead{display:table-header-group}
+tfoot{display:table-row-group}
 tfoot td{font-weight:700;background:#eaf4ef}
-.totals{margin-left:auto;width:46%;min-width:240px}
+.totals{margin-left:auto;width:46%;min-width:240px;break-inside:avoid}
 .totals td{border:none;border-bottom:1px solid #cfe3d9;padding:5px 8px}
 .totals tr.grand td{border-top:2px solid ${NAVY};border-bottom:3px double ${NAVY};
  font-size:12pt;font-weight:700;color:${NAVY}}
-.words{font-style:italic;margin:8px 0}
-.note{font-size:9.5pt;color:#3d5a4d;overflow-wrap:anywhere}
-.sigs{display:flex;justify-content:space-between;gap:24px;margin-top:52px;break-inside:avoid}
-.sig{flex:1;text-align:center;font-size:10pt}
-.sig .line{border-top:1px solid #12271f;margin:0 8px;padding-top:5px}
-footer.doc{margin-top:26px;border-top:1px solid #b7d3c8;padding-top:6px;
+.words{font-style:italic;margin:8px 0;break-inside:avoid}
+.note{font-size:9.5pt;color:#3d5a4d;overflow-wrap:break-word}
+/* 20mm clear signing space above the line (owner rule, Merqo ES). */
+.sigs{display:flex;justify-content:space-between;gap:24px;margin-top:4mm;break-inside:avoid;break-before:avoid}
+.sig{flex:1 1 0;min-width:0;max-width:70mm;padding-top:20mm;text-align:center;font-size:10pt}
+.sig:only-child{margin-left:auto}
+.sig .line{border-top:1px solid #12271f;margin:0 8px;padding-top:5px;overflow-wrap:break-word}
+footer.doc{margin-top:12px;border-top:1px solid #b7d3c8;padding-top:6px;break-inside:avoid;break-before:avoid;
  display:flex;justify-content:space-between;gap:16px;font-size:8.5pt;color:#5f7a6d}
-.q{margin:0 0 14px;break-inside:avoid}
-.q .qt{font-weight:600;overflow-wrap:anywhere}
-.q .opts{display:grid;grid-template-columns:1fr 1fr;gap:3px 24px;margin:5px 0 0 22px}
-.q .opts div{overflow-wrap:anywhere}
+.q{margin:0 0 8px;break-inside:avoid}
+.q .qt{font-weight:600;overflow-wrap:break-word}
+.q .opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 24px;margin:5px 0 0 22px}
+.q .opts div{overflow-wrap:break-word}
 .q .qm{float:right;font-weight:700;color:${NAVY}}
-.bubbles{display:grid;grid-template-columns:repeat(5,1fr);gap:7px 14px;margin:12px 0}
-.bubbles .b{border:1px solid #b7d3c8;border-radius:4px;padding:5px 7px;font-size:10pt}
+.bubbles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px 14px;margin:10px 0}
+.bubbles .b{border:1px solid #b7d3c8;border-radius:4px;padding:4px 7px;font-size:10pt;break-inside:avoid}
 .bubbles .o{display:inline-block;width:15px;height:15px;border:1.4px solid ${NAVY};
  border-radius:50%;text-align:center;line-height:14px;font-size:8pt;margin-left:4px}
 .watermark{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
@@ -431,16 +601,29 @@ footer.doc{margin-top:26px;border-top:1px solid #b7d3c8;padding-top:6px;
  color:rgba(6,78,59,.10);letter-spacing:6px;white-space:nowrap}
 .content{position:relative;z-index:1}
 .banner{border:2px solid #b3261e;color:#b3261e;border-radius:6px;padding:14px 18px;
- text-align:center;margin:28px 0}
+ text-align:center;margin:28px 0;break-inside:avoid}
 .banner h2{color:#b3261e;margin-bottom:8px}
 .cert{border:4px double ${NAVY};outline:2px solid ${AMBER};outline-offset:6px;
- padding:30px 44px;text-align:center;margin:8px}
-.cert .cname{font-size:24pt;font-weight:700;color:${NAVY};margin:10px 0;overflow-wrap:anywhere}
-.cert p{font-size:12pt;margin:8px 0;overflow-wrap:anywhere}
-.seal{width:92px;height:92px;border:2px dashed ${TEAL};border-radius:50%;margin:0 auto;
+ padding:24px 40px;text-align:center;margin:8px;break-inside:avoid}
+.cert .cname{font-family:'Source Serif 4','Hind Siliguri','Nirmala UI',Georgia,serif;
+ font-size:23pt;font-weight:700;color:${NAVY};margin:10px 0;overflow-wrap:break-word}
+.cert p{font-size:12pt;margin:8px 0;overflow-wrap:break-word}
+.cert .meta{justify-content:center}
+.cert .sig{padding-top:16mm}
+.seal{width:84px;height:84px;border:2px dashed ${TEAL};border-radius:50%;margin:0 auto;
  display:flex;align-items:center;justify-content:center;color:${TEAL};font-size:9pt}
-.admit{border:2.5px solid ${NAVY};border-radius:8px;padding:18px 22px}
-.answerlines div{border-bottom:1px solid #c2dacd;height:30px}
+.admit{border:2.5px solid ${NAVY};border-radius:8px;padding:18px 22px;break-inside:avoid}
+.answerlines div{border-bottom:1px solid #c2dacd;height:25px}
+.barcode{text-align:center;margin:10px auto 2px;break-inside:avoid}
+.barcode svg{width:68mm;max-width:100%;height:15mm;display:block;margin:0 auto}
+.barcode .bc-id{font-size:12pt;font-weight:700;letter-spacing:2px;margin-top:2px}
+.barcode .bc-lbl{font-size:9pt;color:#3d5a4d}
+.letter{font-size:11.5pt;line-height:1.65}
+.letter p{margin:9px 0;overflow-wrap:break-word}
+${landscape ? `header.inst{padding-bottom:6px;margin-bottom:8px}
+header.inst .logo svg{width:42px;height:42px}
+header.inst .iname{font-size:16pt}
+.doctitle{margin:0 0 8px}.doctitle h1{font-size:14pt;padding:3px 22px}` : ''}
 @media print{body{font-size:11pt}}`;
 }
 
@@ -488,9 +671,14 @@ function fieldGrid(pairs: [string, string, boolean?][]): string {
 }
 
 function table(head: string[], body: string[][], foot?: string[][],
-  numCols: number[] = [], ctrCols: number[] = []): string {
+  numCols: number[] = [], ctrCols: number[] = [], colWidths?: number[]): string {
   const cls = (i: number) => numCols.includes(i) ? ' class="num"'
     : ctrCols.includes(i) ? ' class="ctr"' : '';
+  const colgroup = colWidths?.length === head.length
+    ? `<colgroup>${colWidths.map((w) => `<col style="width:${w}%"/>`).join('')}</colgroup>`
+    : '';
+  const dense = head.length >= 9 ? ' class="xdense"'
+    : head.length >= 8 ? ' class="dense"' : '';
   const thead = `<thead><tr>${head.map((h, i) => `<th${cls(i)}>${escapeHtml(h)}</th>`).join('')}</tr></thead>`;
   const tbody = body.length
     ? body.map((r) => `<tr>${r.map((c, i) => `<td${cls(i)}>${c}</td>`).join('')}</tr>`).join('')
@@ -498,9 +686,18 @@ function table(head: string[], body: string[][], foot?: string[][],
   const tfoot = foot?.length
     ? `<tfoot>${foot.map((r) => `<tr>${r.map((c, i) => `<td${cls(i)}>${c}</td>`).join('')}</tr>`).join('')}</tfoot>`
     : '';
-  return `<table>${thead}<tbody>${tbody}</tbody>${tfoot}</table>`;
+  return `<table${dense}>${colgroup}${thead}<tbody>${tbody}</tbody>${tfoot}</table>`;
 }
 const esc = escapeHtml;
+
+/** Payment method as entered -> display label. BN mode translates the
+ *  generic methods; MFS brands (bKash/Nagad/Rocket/Upay) stay Latin. */
+const METHOD_BN: Record<string, string> = {
+  cash: 'নগদ', bank: 'ব্যাংক', card: 'কার্ড', bkash: 'bKash', nagad: 'Nagad',
+  rocket: 'Rocket', upay: 'Upay', 'other mfs': 'অন্যান্য MFS', other_mfs: 'অন্যান্য MFS',
+};
+const methodLabel = (value: string, lang: PrintLang): string =>
+  lang === 'bn' ? (METHOD_BN[value.trim().toLowerCase()] ?? value) : value;
 
 // --------------------------------------------------------------- documents
 
@@ -562,13 +759,13 @@ function moneyDoc(d: PrintData, ctx: Ctx, kind: PrintKind): string {
       [t.admissionId, str(d, 'admission_id')], [t.phone, str(d, 'phone', 'guardian_phone')],
       [t.course, str(d, 'course_name', 'course')], [t.batch, str(d, 'batch_name', 'batch')],
     ])
-    + table(['#', t.description, t.period, t.amount], itemRows, undefined, [3], [0])
+    + table(['#', t.description, t.period, t.amount], itemRows, undefined, [3], [0], [6, 52, 20, 22])
     + `<table class="totals">${totalRows.map(([k, v, grand]) =>
         `<tr${grand ? ' class="grand"' : ''}><td>${esc(k)}</td>`
         + `<td class="num">${esc(formatMoneyPaisa(v, lang))}</td></tr>`).join('')}</table>`
     + (kind !== 'fee-invoice' && paid > 0
         ? `<p class="words">${esc(t.inWords)}: ${esc(amountInWords(paid))}</p>` : '')
-    + metaLine([[t.method, str(d, 'method')], [t.reference, str(d, 'reference')],
+    + metaLine([[t.method, methodLabel(str(d, 'method'), lang)], [t.reference, str(d, 'reference')],
         [t.receivedBy, str(d, 'received_by')]])
     + (str(d, 'notes') ? `<p class="note">${esc(str(d, 'notes'))}</p>` : '')
     + signatures(ctx, [t.receivedBy, t.authorizedBy]);
@@ -602,7 +799,7 @@ function dueStatement(d: PrintData, ctx: Ctx): string {
         body,
         [['', '', '', '', esc(t.total), esc(formatMoneyPaisa(billed, lang)),
           esc(formatMoneyPaisa(collected, lang)), esc(formatMoneyPaisa(outstanding, lang)), '']],
-        [5, 6, 7], [0])
+        [5, 6, 7], [0], [4, 14, 14, 9, 11, 13, 13, 13, 9])
     + metaLine([[t.billed, formatMoneyPaisa(billed, lang)],
         [t.collected, formatMoneyPaisa(collected, lang)],
         [t.outstanding, formatMoneyPaisa(outstanding, lang)],
@@ -614,8 +811,11 @@ function attendanceSheet(d: PrintData, ctx: Ctx): string {
   const t = ctx.t; const lang = ctx.lang;
   const students = rows(d, 'rows', 'students');
   const dates = Array.isArray(d.dates) ? (d.dates as unknown[]).map(String) : [];
+  // Monthly grid: day-of-month headers only (the period is in the meta
+  // line); full dates crushed every column to one character per line.
   const head = ['#', t.roll, t.name,
-    ...(dates.length ? dates.map((x) => formatPrintDate(x, lang))
+    ...(dates.length
+      ? dates.map((x) => digits(String(Number(x.slice(8, 10)) || x), lang))
       : [t.present, t.absent, t.late, t.signature])];
   const body = students.map((r, i) => {
     const marks = (r.marks && typeof r.marks === 'object')
@@ -634,7 +834,11 @@ function attendanceSheet(d: PrintData, ctx: Ctx): string {
       [t.teacher, str(d, 'teacher_name', 'teacher')],
       [t.date, formatPrintDate(str(d, 'date'), lang)],
       [t.period, formatPeriod(str(d, 'period'), lang)]])
-    + table(head, body, undefined, [], head.map((_, i) => i).filter((i) => i !== 2))
+    + table(head, body, undefined, [],
+        head.map((_, i) => i).filter((i) => i !== 2),
+        dates.length
+          ? [3, 6, 19, ...dates.map(() => 72 / dates.length)]
+          : [5, 10, 45, 10, 10, 10, 10])
     + `<p class="note">${esc(t.present)} = ${lang === 'bn' ? 'উপস্থিত' : 'Present'}, `
     + `${esc(t.absent)} = ${lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}, `
     + `${esc(t.late)} = ${lang === 'bn' ? 'দেরি' : 'Late'}</p>`
@@ -659,7 +863,8 @@ function classRoutine(d: PrintData, ctx: Ctx): string {
       [t.course, str(d, 'course_name', 'course')],
       [t.session, str(d, 'session_name', 'session')],
       [t.date, formatPrintDate(str(d, 'date'), lang)]])
-    + table([t.day, t.time, t.batch, t.subject, t.teacher, t.room, t.category, t.status], body)
+    + table([t.day, t.time, t.batch, t.subject, t.teacher, t.room, t.category, t.status], body,
+        undefined, [], [], [12, 15, 15, 15, 18, 9, 8, 8])
     + signatures(ctx, [t.authorizedBy]);
 }
 
@@ -680,7 +885,7 @@ function examRoutine(d: PrintData, ctx: Ctx): string {
       [t.batch, str(d, 'batch_name', 'batch')],
       [t.session, str(d, 'session_name', 'session')]])
     + table(['#', t.date, t.time, t.exam, t.subject, t.batch, t.duration, t.fullMarks, t.room, t.invigilator.replace(/ Signature| স্বাক্ষর/, '')],
-        body, undefined, [6, 7], [0])
+        body, undefined, [6, 7], [0], [4, 10, 7, 17, 14, 12, 8, 8, 6, 14])
     + (str(d, 'instructions') ? `<p class="note"><b>${esc(t.instructions)}:</b> ${esc(str(d, 'instructions'))}</p>` : '')
     + signatures(ctx, [t.authorizedBy]);
 }
@@ -758,6 +963,7 @@ function admitCard(d: PrintData, ctx: Ctx): string {
       ])
     + (str(d, 'instructions')
         ? `<p class="note"><b>${esc(t.instructions)}:</b> ${esc(str(d, 'instructions'))}</p>` : '')
+    + barcodeBlock(d, ctx)
     + signatures(ctx, [t.studentSign, t.authorizedBy])
     + `</div>`;
 }
@@ -789,7 +995,7 @@ function marksheet(d: PrintData, ctx: Ctx): string {
         [['', esc(t.total), esc(formatNumber(full, lang)), '', '', '', '',
           esc(formatNumber(obtained, lang)), esc(str(d, 'grade')),
           esc(formatNumber(d.gpa, lang))]],
-        [2, 3, 4, 5, 6, 7, 9], [0])
+        [2, 3, 4, 5, 6, 7, 9], [0], [4, 24, 10, 10, 8, 11, 8, 11, 7, 7])
     + metaLine([[t.result, str(d, 'result')], [t.rank, d.rank !== undefined ? formatNumber(d.rank, lang) : ''],
         [t.remarks, str(d, 'remarks')]])
     + signatures(ctx, [t.guardianSign, t.principal]);
@@ -810,7 +1016,7 @@ function meritList(d: PrintData, ctx: Ctx): string {
       [t.batch, str(d, 'batch_name', 'batch')],
       [t.date, formatPrintDate(str(d, 'date'), lang)]])
     + table([t.rank, t.roll, t.name, t.batch, t.obtained, t.fullMarks, t.grade, t.gpa],
-        body, undefined, [4, 5, 7], [0, 1])
+        body, undefined, [4, 5, 7], [0, 1], [8, 10, 28, 16, 12, 12, 7, 7])
     + signatures(ctx, [t.authorizedBy]);
 }
 
@@ -826,7 +1032,8 @@ function salarySlip(d: PrintData, ctx: Ctx): string {
   if (deduction) ded.push([t.deduction, deduction]);
   if (advance) ded.push([t.advance, advance]);
   const half = (title: string, items: [string, number][], totalLabel: string, total: number) =>
-    `<table><thead><tr><th>${esc(title)}</th><th class="num">${esc(t.amount)}</th></tr></thead>`
+    `<table><colgroup><col style="width:62%"/><col style="width:38%"/></colgroup>`
+    + `<thead><tr><th>${esc(title)}</th><th class="num">${esc(t.amount)}</th></tr></thead>`
     + `<tbody>${items.map(([k, v]) => `<tr><td>${esc(k)}</td>`
         + `<td class="num">${esc(formatMoneyPaisa(v, lang))}</td></tr>`).join('')
       || `<tr><td colspan="2" class="ctr">—</td></tr>`}</tbody>`
@@ -841,9 +1048,9 @@ function salarySlip(d: PrintData, ctx: Ctx): string {
         [t.department, str(d, 'department')],
         [t.salaryModel, str(d, 'salary_model')],
         [t.classes, d.classes !== undefined ? formatNumber(d.classes, lang) : ''],
-        [t.method, str(d, 'method')], [t.reference, str(d, 'reference')],
+        [t.method, methodLabel(str(d, 'method'), lang)], [t.reference, str(d, 'reference')],
       ])
-    + `<div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">`
+    + `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px">`
     + half(t.earnings, earn, t.total, base + bonus)
     + half(t.deductions, ded, t.total, deduction + advance)
     + `</div>`
@@ -859,8 +1066,7 @@ function certificate(d: PrintData, ctx: Ctx): string {
   const t = ctx.t; const lang = ctx.lang;
   const kind = str(d, 'kind') || t.certificate;
   const body = str(d, 'body')
-    || `${t.thisIsToCertify} ${str(d, 'student_name', 'name')} ${t.hasCompleted} `
-      + `${str(d, 'course_name', 'course')}.`;
+    || `${t.hasCompleted} ${str(d, 'course_name', 'course')}.`;
   return `<div class="cert">`
     + `<h1 style="color:${NAVY};font-size:22pt">${esc(kind)}</h1>`
     + `<p>${esc(t.thisIsToCertify)}</p>`
@@ -877,6 +1083,559 @@ function certificate(d: PrintData, ctx: Ctx): string {
     + `<div class="sig" style="flex:0 0 220px"><div class="line">`
     + `${esc(str(d, 'signatory') || t.principal)}</div></div></div>`
     + `</div>`;
+}
+
+
+// ------------------------------------------------- competitor-gap documents
+// Data shapes mirror the academic/finance delegates (progressReport,
+// batchProgress, defaulterList, dutyChart, classDiaryWeek,
+// onlineClassSheet, itemAnalysis, alumniList, hostelOccupancy,
+// transportCapacity, omrSheetData) with flat aliases accepted so the
+// service layer and Print Studio can pass rows through unchanged.
+
+const obj = (d: PrintData, key: string): PrintData =>
+  (d[key] && typeof d[key] === 'object' && !Array.isArray(d[key]))
+    ? d[key] as PrintData : {};
+const pctText = (v: unknown, lang: PrintLang): string =>
+  v === null || v === undefined || v === '' ? '—' : `${formatNumber(v, lang)}%`;
+const yesNo = (v: unknown, ctx: Ctx): string =>
+  (v === true || v === 1 || v === '1') ? ctx.t.yes : ctx.t.no;
+
+/** Code 39 barcode (mod-43 checksum, same encoding as academic.ts
+ *  code39Encode / scanAdmitEntry) as inline SVG bars. The plain-text ID
+ *  is always printed under the bars, so entry still works by keyboard
+ *  when no scanner is available. Characters outside the Code 39 set are
+ *  shown as '-' in the bars; the printed text stays exactly as entered. */
+const CODE39_PATTERNS: Record<string, string> = {
+  '0': '000110100', '1': '100100001', '2': '001100001', '3': '101100000',
+  '4': '000110001', '5': '100110000', '6': '001110000', '7': '000100101',
+  '8': '100100100', '9': '001100100', A: '100001001', B: '001001001',
+  C: '101001000', D: '000011001', E: '100011000', F: '001011000',
+  G: '000001101', H: '100001100', I: '001001100', J: '000011100',
+  K: '100000011', L: '001000011', M: '101000010', N: '000010011',
+  O: '100010010', P: '001010010', Q: '000001011', R: '100001010',
+  S: '001001010', T: '000011010', U: '110000001', V: '011000001',
+  W: '111000000', X: '010010001', Y: '110010000', Z: '011010000',
+  '-': '010000101', '.': '110000100', ' ': '011000100', $: '010101000',
+  '/': '010100010', '+': '010001010', '%': '000101010', '*': '010010100',
+};
+const CODE39_VALUES = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%';
+export function code39Modules(payloadRaw: unknown): { payload: string; modules: string } {
+  const payload = String(payloadRaw ?? '').trim().toUpperCase()
+    .replace(/[^0-9A-Z\-. $/+%]/g, '-');
+  if (!payload) return { payload: '', modules: '' };
+  const checksum = CODE39_VALUES[[...payload]
+    .reduce((s, ch) => s + CODE39_VALUES.indexOf(ch), 0) % 43];
+  const modules = ['*', ...payload, checksum, '*'].map((ch) =>
+    [...CODE39_PATTERNS[ch]].map((wide, i) =>
+      (i % 2 === 0 ? '1' : '0').repeat(wide === '1' ? 3 : 1)).join(''),
+  ).join('0');
+  return { payload, modules };
+}
+export function barcodeSvg(payloadRaw: unknown): string {
+  const { payload, modules } = code39Modules(payloadRaw);
+  if (!modules) return '';
+  const quiet = 10;
+  const rects: string[] = [];
+  let x = quiet;
+  for (const bit of modules) {
+    if (bit === '1') rects.push(`<rect x="${x}" y="0" width="1" height="40" fill="#12271f"/>`);
+    x += 1;
+  }
+  return `<svg viewBox="0 0 ${modules.length + quiet * 2} 40" preserveAspectRatio="none"`
+    + ` role="img" aria-label="Code 39 barcode ${esc(payload)}">${rects.join('')}</svg>`;
+}
+function barcodeBlock(d: PrintData, ctx: Ctx): string {
+  const id = str(d, 'barcode_code', 'admission_id', 'roll');
+  if (!id) return '';
+  return `<div class="barcode">${barcodeSvg(id)}`
+    + `<div class="bc-id">${esc(id)}</div>`
+    + `<div class="bc-lbl">${esc(ctx.t.barcodeId)}</div></div>`;
+}
+
+function defaulterListDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const list = rows(d, 'rows', 'students', 'defaulters');
+  let totalDue = 0;
+  const body = list.map((r, i) => {
+    totalDue += num(r, 'due');
+    const ageing = obj(r, 'aging');
+    const ageingText = ['Current', '1-30', '31-60', '61-90', '90+']
+      .filter((k) => num(ageing, k) > 0)
+      .map((k) => `${digits(k, lang)}: ${formatMoneyPaisa(ageing[k], lang)}`)
+      .join(' · ');
+    return [formatNumber(i + 1, lang), esc(str(r, 'roll', 'student_roll')),
+      esc(str(r, 'student_name', 'name')), esc(str(r, 'batch_name', 'batch')),
+      esc(str(r, 'guardian_phone', 'student_phone', 'phone')),
+      esc(formatNumber(r.invoices, lang)),
+      esc(formatPrintDate(str(r, 'oldest_due_date', 'due_date'), lang)),
+      esc(ageingText), esc(str(r, 'stage')),
+      esc(formatPrintDate(str(r, 'promise_date'), lang)),
+      esc(formatMoneyPaisa(r.due, lang))];
+  });
+  if (d.total_due !== undefined) totalDue = num(d, 'total_due');
+  return metaLine([[t.asOf, formatPrintDate(str(d, 'asOf', 'as_of', 'date'), lang)],
+      [t.batch, str(d, 'batch_name', 'batch')],
+      [t.total, formatMoneyPaisa(totalDue, lang)]])
+    + table(['#', t.roll, t.name, t.batch, t.guardianPhone, t.invoices,
+        t.dueDate, t.ageing, t.stage, t.promiseDate, t.due], body,
+        [['', '', '', '', '', '', '', '', '', esc(t.total),
+          esc(formatMoneyPaisa(totalDue, lang))]],
+        [10], [0, 5], [3, 6, 15, 11, 11, 6, 9, 15, 9, 9, 6])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function progressCard(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const student = obj(d, 'student');
+  const batches = rows(d, 'batches');
+  const att = obj(d, 'attendance');
+  const exams = rows(d, 'exams');
+  const subjects = rows(d, 'subjects');
+  const fees = obj(d, 'fees');
+  const remark = obj(d, 'remark');
+  const attRows = att && Object.keys(att).length
+    ? [[esc(t.presentFull), esc(formatNumber(att.Present, lang))],
+       [esc(t.absentFull), esc(formatNumber(att.Absent, lang))],
+       [esc(t.lateFull), esc(formatNumber(att.Late, lang))],
+       [esc(t.leaveFull), esc(formatNumber(att.Leave, lang))],
+       [esc(t.excusedFull), esc(formatNumber(att.Excused, lang))],
+       [esc(t.total), esc(formatNumber(att.total, lang))],
+       [esc(t.attendancePct), esc(pctText(att.presentPct, lang))]]
+    : [];
+  return metaLine([[t.date, formatPrintDate(str(d, 'to', 'date'), lang)],
+      [t.period, [formatPrintDate(str(d, 'from'), lang),
+        formatPrintDate(str(d, 'to'), lang)].filter(Boolean).join(' – ')]])
+    + fieldGrid([
+        [t.name, str(d, 'student_name') || str(student, 'name')],
+        [t.roll, str(d, 'roll') || str(student, 'roll')
+          || (batches[0] ? str(batches[0], 'roll') : '')],
+        [t.admissionId, str(d, 'admission_id')
+          || (batches[0] ? str(batches[0], 'admissionId', 'admission_id') : '')],
+        [t.batch, batches.map((b) => str(b, 'batchName', 'batch_name')).filter(Boolean).join(', ')
+          || str(d, 'batch_name', 'batch')],
+        [t.course, str(d, 'course_name', 'course')],
+        [t.phone, str(d, 'phone') || str(student, 'phone')],
+        [t.overallPct, pctText(d.overallPct ?? d.overall_pct, lang)],
+        [t.attendancePct, pctText(att.presentPct, lang)],
+      ])
+    + (attRows.length
+        ? table([t.attendancePct, t.total], attRows, undefined, [1], [],
+            [60, 40])
+        : '')
+    + (exams.length
+        ? table([t.exam, t.date, t.obtained, t.fullMarks, t.correctPct, t.grade, t.rank],
+            exams.map((r) => [esc(str(r, 'examName', 'exam_name', 'name')),
+              esc(formatPrintDate(str(r, 'date'), lang)),
+              esc(r.absent ? t.absentFull : formatNumber(r.obtained, lang)),
+              esc(formatNumber(r.fullMarks ?? r.full_marks, lang)),
+              esc(pctText(r.pct, lang)), esc(str(r, 'grade')),
+              esc(r.merit !== undefined && r.merit !== null
+                ? formatNumber(r.merit, lang) : '—')]),
+            undefined, [2, 3, 4], [6], [30, 16, 14, 14, 12, 7, 7])
+        : '')
+    + (subjects.length
+        ? table([t.subject, t.exam, t.overallPct],
+            subjects.map((r) => [esc(str(r, 'subjectName', 'subject_name', 'name')),
+              esc(formatNumber(r.exams, lang)), esc(pctText(r.avgPct, lang))]),
+            undefined, [1, 2], [], [56, 20, 24])
+        : '')
+    + (Object.keys(fees).length
+        ? metaLine([[t.billed, formatMoneyPaisa(fees.billed, lang)],
+            [t.collected, formatMoneyPaisa(fees.paid, lang)],
+            [t.outstanding, formatMoneyPaisa(fees.due, lang)]])
+        : '')
+    + (str(remark, 'remark') || str(d, 'remark_text')
+        ? `<p class="note"><b>${esc(t.remarks)}:</b> `
+          + `${esc(str(remark, 'remark') || str(d, 'remark_text'))}</p>` : '')
+    + signatures(ctx, [t.guardianSign, t.principal]);
+}
+
+function batchProgressDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const batch = obj(d, 'batch');
+  const summary = obj(d, 'summary');
+  const list = rows(d, 'rows', 'students');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang), esc(str(r, 'roll')),
+    esc(str(r, 'studentName', 'student_name', 'name')),
+    esc(pctText(r.attendancePct ?? r.attendance_pct, lang)),
+    esc(pctText(r.overallPct ?? r.overall_pct, lang)),
+    esc(formatNumber(r.examsTaken ?? r.exams_taken, lang)),
+    esc(str(r, 'weakestSubject', 'weakest_subject')),
+    esc(formatMoneyPaisa(r.feeDue ?? r.fee_due ?? r.due, lang)),
+  ]);
+  return metaLine([[t.batch, str(d, 'batch_name') || str(batch, 'name')],
+      [t.course, str(d, 'course_name', 'course')],
+      [t.period, [formatPrintDate(str(d, 'from'), lang),
+        formatPrintDate(str(d, 'to'), lang)].filter(Boolean).join(' – ')],
+      [t.student, summary.students !== undefined
+        ? formatNumber(summary.students, lang) : ''],
+      [t.attendancePct, pctText(summary.avgAttendancePct, lang)],
+      [t.overallPct, pctText(summary.avgOverallPct, lang)],
+      [t.outstanding, summary.totalFeeDue !== undefined
+        ? formatMoneyPaisa(summary.totalFeeDue, lang) : '']])
+    + table(['#', t.roll, t.name, t.attendancePct, t.overallPct, t.exam,
+        t.weakSubject, t.due], body, undefined, [7], [0, 3, 4, 5],
+        [4, 8, 26, 12, 12, 8, 16, 14])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function seatPlanDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const exam = obj(d, 'exam');
+  const list = rows(d, 'rows', 'allocations', 'seats');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(str(r, 'room_name', 'room')),
+    esc(str(r, 'seat_label', 'seat')),
+    esc(str(r, 'roll')),
+    esc(str(r, 'student_name', 'name')),
+    esc(str(r, 'batch_name', 'batch')),
+    esc(str(r, 'admission_id')),
+    '',
+  ]);
+  return metaLine([[t.exam, str(d, 'exam_name') || str(exam, 'name')],
+      [t.date, formatPrintDate(str(d, 'date') || str(exam, 'date'), lang)],
+      [t.time, digits(str(d, 'start_time') || str(exam, 'start_time'), lang)],
+      [t.student, d.seated !== undefined ? formatNumber(d.seated, lang)
+        : formatNumber(list.length, lang)],
+      [t.capacity, d.capacity !== undefined ? formatNumber(d.capacity, lang) : '']])
+    + table(['#', t.room, t.seat, t.roll, t.name, t.batch, t.admissionId,
+        t.signature], body, undefined, [], [0, 2, 3],
+        [4, 14, 9, 9, 27, 14, 13, 10])
+    + signatures(ctx, [t.invigilator, t.authorizedBy]);
+}
+
+function dutyChartDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const exam = obj(d, 'exam');
+  const list = rows(d, 'rows', 'duties');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(str(r, 'teacher_name', 'name')),
+    esc(str(r, 'room_label', 'room_name', 'room')),
+    esc(str(r, 'role', 'duty')),
+    esc(str(r, 'status')),
+    '',
+  ]);
+  return metaLine([[t.exam, str(d, 'exam_name') || str(exam, 'name')],
+      [t.date, formatPrintDate(str(d, 'date') || str(exam, 'date'), lang)],
+      [t.time, digits(str(d, 'start_time') || str(exam, 'start_time'), lang)],
+      [t.center, str(d, 'center')]])
+    + table(['#', t.teacher, t.room, t.duty, t.status, t.signature], body,
+        undefined, [], [0], [6, 34, 18, 18, 12, 12])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function waitlistDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const list = rows(d, 'rows', 'waitlist', 'entries');
+  const body = list.map((r, i) => [
+    esc(formatNumber(r.position ?? i + 1, lang)),
+    esc(str(r, 'student_name', 'name')),
+    esc(str(r, 'phone')),
+    esc(str(r, 'batch_name', 'batch')),
+    esc(formatPrintDate(str(r, 'joined_on', 'joinedOn'), lang)),
+    esc(str(r, 'status')),
+    esc(formatPrintDate(str(r, 'offer_expires_on', 'offerExpires'), lang)),
+  ]);
+  return metaLine([[t.batch, str(d, 'batch_name', 'batch')],
+      [t.course, str(d, 'course_name', 'course')],
+      [t.date, formatPrintDate(str(d, 'date'), lang)]])
+    + table([t.position, t.name, t.phone, t.batch, t.joinedOn, t.status,
+        t.offerExpires], body, undefined, [], [0],
+        [10, 28, 16, 16, 13, 9, 8])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function classDiaryDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const batch = obj(d, 'batch');
+  const list = rows(d, 'rows', 'entries');
+  const body = list.map((r) => [
+    esc(formatPrintDate(str(r, 'date'), lang)),
+    esc(str(r, 'subject_name', 'subject')),
+    esc(str(r, 'chapter_name', 'chapter')),
+    esc(str(r, 'topic_taught', 'topic')),
+    esc(str(r, 'homework')),
+    esc(formatPrintDate(str(r, 'homework_due'), lang)),
+    esc(str(r, 'next_topic')),
+    esc(str(r, 'teacher_name', 'teacher')),
+  ]);
+  return metaLine([[t.batch, str(d, 'batch_name') || str(batch, 'name')],
+      [t.course, str(d, 'course_name', 'course')],
+      [t.period, [formatPrintDate(str(d, 'from'), lang),
+        formatPrintDate(str(d, 'to'), lang)].filter(Boolean).join(' – ')]])
+    + table([t.date, t.subject, t.chapter, t.topic, t.homework,
+        t.homeworkDue, t.nextTopic, t.teacher], body, undefined, [], [],
+        [10, 12, 13, 20, 18, 10, 12, 5])
+    + signatures(ctx, [t.teacher, t.authorizedBy]);
+}
+
+function scholarshipLetter(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const student = obj(d, 'student');
+  const scheme = obj(d, 'scheme');
+  const name = str(d, 'student_name') || str(student, 'name');
+  const schemeName = str(d, 'scheme_name') || str(scheme, 'name');
+  const value = d.value_amount !== undefined
+    ? formatMoneyPaisa(d.value_amount, lang)
+    : d.value_pct !== undefined && num(d, 'value_pct')
+      ? `${formatNumber(d.value_pct, lang)}%`
+      : str(d, 'award_value');
+  return `<div class="letter">`
+    + metaLine([[t.date, formatPrintDate(str(d, 'date', 'issued_on'), lang)],
+        [t.reference, str(d, 'reference', 'award_id')]])
+    + `<p>${esc(t.thisIsToCertify)} <b>${esc(name)}</b>`
+    + (str(d, 'roll') || str(student, 'roll')
+        ? ` (${esc(t.roll)}: ${esc(str(d, 'roll') || str(student, 'roll'))})` : '')
+    + ` ${esc(t.scholarshipBody)}</p>`
+    + fieldGrid([
+        [t.scheme, schemeName],
+        [t.category, str(d, 'kind') || str(scheme, 'kind')],
+        [t.awardValue, value],
+        [t.course, str(d, 'course_name', 'course')],
+        [t.batch, str(d, 'batch_name', 'batch')],
+        [t.validFrom, formatPrintDate(str(d, 'valid_from', 'from_date', 'start_date'), lang)],
+        [t.validTo, formatPrintDate(str(d, 'valid_to', 'to_date', 'end_date', 'expires_on'), lang)],
+        [t.approvedBy, str(d, 'approved_by')],
+        [t.remarks, str(d, 'notes', 'conditions'), true],
+      ])
+    + `</div>`
+    + signatures(ctx, [t.guardianSign, t.principal]);
+}
+
+function meetingScheduleDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const meeting = obj(d, 'meeting');
+  const list = rows(d, 'rows', 'slots');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(digits(str(r, 'slot_time', 'slotTime'), lang)),
+    esc(str(r, 'student_name', 'name')),
+    esc(str(r, 'roll')),
+    esc(str(r, 'guardian_name', 'guardian')),
+    esc(str(r, 'guardian_phone', 'phone')),
+    esc(str(r, 'status')),
+  ]);
+  return metaLine([
+      [t.exam.replace(t.exam, lang === 'bn' ? 'সভা' : 'Meeting'),
+        str(meeting, 'name') || str(d, 'meeting_name')],
+      [t.date, formatPrintDate(str(d, 'date') || str(meeting, 'date'), lang)],
+      [t.venue, str(d, 'venue') || str(meeting, 'venue')],
+      [t.batch, str(d, 'batch_name') || str(meeting, 'batch_name')],
+      [t.agenda, str(d, 'agenda') || str(meeting, 'agenda')]])
+    + table(['#', t.slotTime, t.student, t.roll, t.guardian,
+        t.guardianPhone, t.status], body, undefined, [], [0, 1, 3],
+        [5, 11, 24, 8, 24, 16, 12])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function meetingSlipDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const meeting = obj(d, 'meeting');
+  const slot = obj(d, 'slot');
+  return `<div class="letter"><p>${esc(t.meetingInvite)}</p></div>`
+    + fieldGrid([
+        [t.student, str(d, 'student_name') || str(slot, 'student_name')],
+        [t.roll, str(d, 'roll')],
+        [t.guardian, str(d, 'guardian_name') || str(slot, 'guardian_name')],
+        [t.guardianPhone, str(d, 'guardian_phone') || str(slot, 'guardian_phone')],
+        [lang === 'bn' ? 'সভা' : 'Meeting',
+          str(meeting, 'name') || str(d, 'meeting_name')],
+        [t.date, formatPrintDate(str(d, 'date') || str(meeting, 'date'), lang)],
+        [t.slotTime, digits(str(d, 'slot_time') || str(slot, 'slot_time'), lang)],
+        [t.venue, str(d, 'venue') || str(meeting, 'venue')],
+        [t.batch, str(d, 'batch_name', 'batch')],
+        [t.agenda, str(d, 'agenda') || str(meeting, 'agenda'), true],
+      ])
+    + signatures(ctx, [t.guardianSign, t.authorizedBy]);
+}
+
+function onlineClassSheetDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const list = rows(d, 'rows', 'classes');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(formatPrintDate(str(r, 'scheduled_date', 'date'), lang)),
+    esc(digits(str(r, 'scheduled_time', 'start_time', 'time'), lang)),
+    esc(str(r, 'name', 'title')),
+    esc(str(r, 'batch_name', 'batch')),
+    esc(str(r, 'subject_name', 'subject')),
+    esc(str(r, 'teacher_name', 'teacher')),
+    esc(str(r, 'platform')),
+    esc(str(r, 'link')),
+    esc(str(r, 'status')),
+  ]);
+  return metaLine([[t.batch, str(d, 'batch_name', 'batch')],
+      [t.asOf, formatPrintDate(str(d, 'from', 'date'), lang)]])
+    + table(['#', t.date, t.time, t.name, t.batch, t.subject, t.teacher,
+        t.platform, t.link, t.status], body, undefined, [], [0, 2],
+        [3, 9, 7, 16, 11, 11, 12, 9, 16, 6])
+    + `<p class="note">${lang === 'bn'
+        ? 'লিংক রেকর্ড মাত্র — ক্লাস প্রতিটি রেকর্ডে উল্লেখিত প্ল্যাটফর্মে হয়।'
+        : 'Link records only — classes run on the platform named in each record.'}</p>`
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function itemAnalysisDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const test = obj(d, 'test');
+  const list = rows(d, 'rows', 'questions');
+  const chapters = rows(d, 'chapters');
+  const body = list.map((r, i) => {
+    const wrong = obj(r, 'mostChosenWrong');
+    const wrongText = Object.keys(wrong).length
+      ? `${str(wrong, 'letter')} ${str(wrong, 'option')} (${formatNumber(wrong.count, lang)})`
+      : '—';
+    return [esc(formatNumber(r.position ?? i + 1, lang)),
+      esc(str(r, 'question')),
+      esc(str(r, 'chapterName', 'chapter_name', 'chapter')),
+      esc(formatNumber(r.correct, lang)),
+      esc(formatNumber(r.wrong, lang)),
+      esc(formatNumber(r.unanswered, lang)),
+      esc(pctText(r.correctPct ?? r.correct_pct, lang)),
+      esc(wrongText)];
+  });
+  return metaLine([[t.exam, str(test, 'name', 'title') || str(d, 'test_name')],
+      [t.subject, str(d, 'subject_name', 'subject')],
+      [t.student, d.attempts !== undefined ? formatNumber(d.attempts, lang) : ''],
+      [t.date, formatPrintDate(str(d, 'date'), lang)]])
+    + table(['#', t.question, t.chapter, t.correct, t.wrong, t.unanswered,
+        t.correctPct, t.mostChosenWrong], body, undefined,
+        [3, 4, 5, 6], [0], [4, 34, 14, 8, 8, 8, 9, 15])
+    + (chapters.length
+        ? `<p class="note"><b>${esc(t.weakChapters)}:</b> `
+          + `${esc(chapters
+              .filter((c) => c.accuracyPct !== null && c.accuracyPct !== undefined
+                && Number(c.accuracyPct) < 50)
+              .map((c) => `${str(c, 'chapterName', 'chapter_name')} `
+                + `(${pctText(c.accuracyPct, lang)})`)
+              .join(' · ') || '—')}</p>`
+        : '')
+    + signatures(ctx, [t.teacher, t.authorizedBy]);
+}
+
+function alumniListDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const list = rows(d, 'rows', 'alumni');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(str(r, 'student_name', 'name')),
+    esc(formatNumber(r.completion_year, lang)),
+    esc(str(r, 'result_achieved', 'result')),
+    esc(str(r, 'institution_now')),
+    esc(str(r, 'designation')),
+    esc(str(r, 'phone')),
+    esc(yesNo(r.consent_publish, ctx)),
+    esc(str(r, 'status')),
+  ]);
+  return metaLine([[t.date, formatPrintDate(str(d, 'date'), lang)],
+      [t.total, d.count !== undefined ? formatNumber(d.count, lang)
+        : formatNumber(list.length, lang)]])
+    + table(['#', t.name, t.completionYear, t.result, t.institutionNow,
+        t.designationNow, t.phone, t.consent, t.status], body,
+        undefined, [], [0, 2, 7], [4, 19, 9, 9, 17, 12, 13, 9, 8])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function omrSheetDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const test = obj(d, 'test');
+  const questions = rows(d, 'questions');
+  const count = Math.max(1, Math.min(200,
+    num(d, 'questionCount') || num(d, 'question_count') || questions.length || 50));
+  const bubbles = Array.from({ length: count }, (_, i) => {
+    const q = questions[i] || {};
+    const optCount = Math.max(2, Math.min(8,
+      num(q, 'options') || num(d, 'option_count') || 4));
+    return `<div class="b"><b>${esc(formatNumber(i + 1, lang))}.</b>`
+      + Array.from({ length: optCount }, (_, j) =>
+          `<span class="o">${esc(t.optionLetters[j])}</span>`).join('')
+      + `</div>`;
+  }).join('');
+  return metaLine([[t.exam, str(test, 'name', 'title')
+        || str(d, 'test_name', 'exam_name')],
+      [t.subject, str(d, 'subject_name', 'subject')],
+      [t.date, formatPrintDate(str(d, 'date'), lang)],
+      [t.question, formatNumber(count, lang)]])
+    + fieldGrid([[t.name, str(d, 'student_name', 'name')],
+        [t.roll, str(d, 'roll')],
+        [t.batch, str(d, 'batch_name', 'batch')],
+        [t.admissionId, str(d, 'admission_id')]])
+    + `<p class="note">${esc(t.omrNote)}</p>`
+    + `<div class="bubbles">${bubbles}</div>`
+    + barcodeBlock(d, ctx)
+    + signatures(ctx, [t.studentSign, t.invigilator]);
+}
+
+function hostelOccupancyDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const rooms = rows(d, 'rows', 'rooms');
+  const body: string[][] = [];
+  for (const room of rooms) {
+    const allocations = rows(room, 'allocations');
+    const roomLabel = [str(room, 'building'), str(room, 'name', 'room_name')]
+      .filter(Boolean).join(' · ');
+    if (!allocations.length) {
+      body.push([esc(roomLabel), esc(formatNumber(room.beds, lang)),
+        esc(formatNumber(room.occupied ?? 0, lang)),
+        esc(formatNumber(room.freeBeds ?? room.free_beds, lang)),
+        '—', '', '', esc(str(room, 'status'))]);
+    }
+    allocations.forEach((a, i) => {
+      body.push([esc(i === 0 ? roomLabel : ''),
+        esc(i === 0 ? formatNumber(room.beds, lang) : ''),
+        esc(i === 0 ? formatNumber(room.occupied ?? allocations.length, lang) : ''),
+        esc(i === 0 ? formatNumber(room.freeBeds ?? room.free_beds, lang) : ''),
+        esc(str(a, 'student_name', 'name')),
+        esc(str(a, 'bed_label', 'bed')),
+        esc([formatPrintDate(str(a, 'from_date'), lang),
+          formatPrintDate(str(a, 'to_date'), lang)].filter(Boolean).join(' – ')),
+        esc(str(a, 'status'))]);
+    });
+  }
+  return metaLine([[t.beds, d.totalBeds !== undefined
+        ? formatNumber(d.totalBeds, lang) : ''],
+      [t.occupied, d.occupied !== undefined ? formatNumber(d.occupied, lang) : ''],
+      [t.date, formatPrintDate(str(d, 'date'), lang)]])
+    + table([`${t.building} · ${t.room}`, t.beds, t.occupied, t.freeBeds,
+        t.student, t.bed, t.period, t.status], body, undefined, [],
+        [1, 2, 3, 5], [18, 7, 9, 9, 26, 8, 15, 8])
+    + signatures(ctx, [t.authorizedBy]);
+}
+
+function transportRouteDoc(d: PrintData, ctx: Ctx): string {
+  const t = ctx.t; const lang = ctx.lang;
+  const route = obj(d, 'route');
+  const vehicle = obj(d, 'vehicle');
+  const list = rows(d, 'rows', 'assignments', 'students');
+  const body = list.map((r, i) => [
+    formatNumber(i + 1, lang),
+    esc(str(r, 'student_name', 'name')),
+    esc(str(r, 'roll')),
+    esc(str(r, 'batch_name', 'batch')),
+    esc(str(r, 'pickup_point', 'pickup')),
+    esc(str(r, 'phone', 'guardian_phone')),
+    esc(formatPrintDate(str(r, 'start_date'), lang)),
+    esc(str(r, 'status')),
+  ]);
+  return metaLine([[t.route, str(d, 'route_name') || str(route, 'name')],
+      [t.vehicle, str(d, 'vehicle_name') || str(vehicle, 'name')],
+      [t.driver, str(d, 'driver_name') || str(vehicle, 'driver_name')],
+      [t.phone, str(d, 'driver_phone') || str(vehicle, 'driver_phone')],
+      [t.capacity, d.capacity !== undefined ? formatNumber(d.capacity, lang)
+        : vehicle.capacity !== undefined ? formatNumber(vehicle.capacity, lang) : ''],
+      [t.assigned, d.assigned !== undefined ? formatNumber(d.assigned, lang)
+        : formatNumber(list.length, lang)],
+      [t.seatsFree, d.seatsFree !== undefined && d.seatsFree !== null
+        ? formatNumber(d.seatsFree, lang) : ''],
+      [t.stops, str(d, 'stops') || str(route, 'stops')]])
+    + table(['#', t.student, t.roll, t.batch, t.pickup, t.phone, t.date,
+        t.status], body, undefined, [], [0],
+        [4, 24, 8, 14, 22, 13, 9, 6])
+    + signatures(ctx, [t.driver, t.authorizedBy]);
 }
 
 // -------------------------------------------------------------------- main
@@ -920,6 +1679,22 @@ export function renderPrintDocument(
     case 'merit-list': body = meritList(data, ctx); break;
     case 'salary-slip': body = salarySlip(data, ctx); break;
     case 'certificate': body = certificate(data, ctx); break;
+    case 'defaulter-list': body = defaulterListDoc(data, ctx); break;
+    case 'progress-card': body = progressCard(data, ctx); break;
+    case 'batch-progress': body = batchProgressDoc(data, ctx); break;
+    case 'seat-plan': body = seatPlanDoc(data, ctx); break;
+    case 'duty-chart': body = dutyChartDoc(data, ctx); break;
+    case 'waitlist': body = waitlistDoc(data, ctx); break;
+    case 'class-diary': body = classDiaryDoc(data, ctx); break;
+    case 'scholarship-letter': body = scholarshipLetter(data, ctx); break;
+    case 'meeting-schedule': body = meetingScheduleDoc(data, ctx); break;
+    case 'meeting-slip': body = meetingSlipDoc(data, ctx); break;
+    case 'online-class-sheet': body = onlineClassSheetDoc(data, ctx); break;
+    case 'item-analysis': body = itemAnalysisDoc(data, ctx); break;
+    case 'alumni-list': body = alumniListDoc(data, ctx); break;
+    case 'omr-sheet': body = omrSheetDoc(data, ctx); break;
+    case 'hostel-occupancy': body = hostelOccupancyDoc(data, ctx); break;
+    case 'transport-route': body = transportRouteDoc(data, ctx); break;
     default: throw new Error(`Unknown print kind: ${kind}`);
   }
 

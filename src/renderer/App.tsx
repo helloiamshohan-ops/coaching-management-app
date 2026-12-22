@@ -2,8 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LayoutDashboard, UserPlus, Users, BookOpen, FileQuestion, Wallet, LibraryBig,
   Building2, BarChart3, Settings as SettingsIcon, Search, Languages, Command,
-  LogOut, ChevronLeft, ChevronRight, Menu, X, ClipboardCheck, PenLine, Timer,
+  LogOut, ChevronRight, ClipboardCheck, PenLine, Timer,
   CalendarRange, Printer, AlertTriangle, Copy, Upload, GraduationCap,
+  Eye, BadgeCheck, PanelLeftClose, PanelLeftOpen, WifiOff, DatabaseBackup,
+  ShieldCheck, Keyboard, ClipboardList, UserRound, UsersRound, HeartHandshake,
+  CalendarClock, BookMarked, Layers, DoorOpen, ListChecks, FileCheck2,
+  NotebookPen, FolderOpen, FileText, Scale, Receipt, Landmark, Banknote,
+  HandCoins, Award, Megaphone, CalendarDays, BookCopy, BookmarkCheck,
+  MonitorPlay, ScrollText, Briefcase, Presentation, Shapes,
+  MessageSquare, ScanBarcode, TrendingUp, LayoutGrid,
+  type LucideIcon,
 } from 'lucide-react';
 import { ApiError, bridgeAvailable, call, callAny, listEntity, rowLabel, setToken, getToken, type Row } from './api';
 import { useLang, type TKey } from './i18n';
@@ -12,42 +20,61 @@ import CrudPage from './components/CrudPage';
 import Dashboard from './pages/Dashboard';
 import Admin from './pages/Admin';
 import { AttendanceGrid, MarksEntry, McqRunner, FeeCollection, RoutineGrid, Reports, PrintStudio } from './pages/Special';
-import { Ctx, ToastHost, Spinner, entityByKey, entityLabel, clearRefCache } from './components/ui';
-import { MerqoLockup, MerqoMark, BusinessLogo } from './components/brand';
+import { GuardianHub, ProgressReportPage, ExamDay, AcademicHub, AdmissionInsights, FinancePlans, OperationsHub, DataHealth } from './pages/GapPages';
+import { Ctx, ToastHost, entityByKey, entityLabel, clearRefCache } from './components/ui';
+import { MerqoLockup, MerqoMark, BusinessLogo, businessInitials } from './components/brand';
 
-interface NavItem { page: string; labelKey?: TKey; entity?: string; icon?: React.ReactNode }
-interface NavGroup { module: string; labelKey: TKey; icon: React.ReactNode; items: NavItem[] }
+interface NavItem { page: string; labelKey?: TKey; entity?: string; icon: LucideIcon }
+interface NavGroup { module: string; labelKey: TKey; items: NavItem[] }
 
-const ent = (key: string): NavItem => ({ page: key, entity: key });
+const ent = (key: string, icon: LucideIcon): NavItem => ({ page: key, entity: key, icon });
+/* Every item carries its own icon tile (ES nav-ic) — expanded and rail. */
 const NAV: NavGroup[] = [
-  { module: 'dashboard', labelKey: 'dashboard', icon: <LayoutDashboard size={18} />,
-    items: [{ page: 'dashboard', labelKey: 'dashboard' }] },
-  { module: 'admission', labelKey: 'admission', icon: <UserPlus size={18} />,
-    items: [ent('enquiries'), ent('enrollments'), { page: 'feeCollection', labelKey: 'feeCollection', icon: <Wallet size={15} /> }] },
-  { module: 'people', labelKey: 'people', icon: <Users size={18} />,
-    items: [ent('students'), ent('teachers'), ent('staff'), ent('guardians'), ent('leave')] },
-  { module: 'academic', labelKey: 'academic', icon: <BookOpen size={18} />,
-    items: [ent('courses'), ent('subjects'), ent('chapters'), ent('batches'),
-      { page: 'routineGrid', labelKey: 'routineGrid', icon: <CalendarRange size={15} /> }, ent('routines'),
-      { page: 'attendanceGrid', labelKey: 'attendanceGrid', icon: <ClipboardCheck size={15} /> }, ent('attendance'),
-      ent('sessions'), ent('departments'), ent('levels'), ent('classrooms'),
-      ent('assignments'), ent('submissions'), ent('materials')] },
-  { module: 'exam', labelKey: 'exam', icon: <FileQuestion size={18} />,
-    items: [ent('exams'), { page: 'marksEntry', labelKey: 'marksEntry', icon: <PenLine size={15} /> }, ent('marks'),
-      ent('questions'), ent('papers'), ent('mcqTests'),
-      { page: 'mcqRunner', labelKey: 'mcqRunner', icon: <Timer size={15} /> }, ent('mcqAttempts'), ent('gradeScales')] },
-  { module: 'finance', labelKey: 'finance', icon: <Wallet size={18} />,
-    items: [{ page: 'feeCollection', labelKey: 'feeCollection', icon: <Wallet size={15} /> },
-      ent('feeStructures'), ent('invoices'), ent('payments'), ent('accounts'), ent('expenses'), ent('payroll')] },
-  { module: 'library', labelKey: 'library', icon: <LibraryBig size={18} />,
-    items: [ent('books'), ent('bookIssues')] },
-  { module: 'admin', labelKey: 'admin', icon: <Building2 size={18} />,
-    items: [ent('institutes'), ent('branches'), ent('certificates'), ent('notices'), ent('events'),
-      { page: 'printStudio', labelKey: 'printStudio', icon: <Printer size={15} /> }] },
-  { module: 'reports', labelKey: 'reports', icon: <BarChart3 size={18} />,
-    items: [{ page: 'reports', labelKey: 'reports' }] },
-  { module: 'settings', labelKey: 'settings', icon: <SettingsIcon size={18} />,
-    items: [{ page: 'settings', labelKey: 'settings' }] },
+  { module: 'dashboard', labelKey: 'dashboard',
+    items: [{ page: 'dashboard', labelKey: 'dashboard', icon: LayoutDashboard }] },
+  { module: 'admission', labelKey: 'admission',
+    items: [ent('enquiries', ClipboardList), ent('enrollments', UserPlus), ent('waitlist', ListChecks),
+      { page: 'admissionInsights', labelKey: 'enquiryFunnel', icon: BarChart3 },
+      { page: 'feeCollection', labelKey: 'feeCollection', icon: Wallet }] },
+  { module: 'people', labelKey: 'people',
+    items: [ent('students', GraduationCap), ent('teachers', Presentation),
+      ent('staff', Briefcase), ent('guardians', HeartHandshake), ent('leave', CalendarClock),
+      ent('alumni', Award)] },
+  { module: 'academic', labelKey: 'academic',
+    items: [ent('courses', BookOpen), ent('subjects', BookMarked), ent('chapters', ListChecks),
+      ent('batches', UsersRound),
+      { page: 'routineGrid', labelKey: 'routineGrid', icon: CalendarRange }, ent('routines', CalendarDays),
+      { page: 'attendanceGrid', labelKey: 'attendanceGrid', icon: ClipboardCheck }, ent('attendance', UserRound),
+      ent('sessions', CalendarClock), ent('departments', Building2), ent('levels', Layers),
+      ent('classrooms', DoorOpen), ent('assignments', NotebookPen), ent('submissions', FileCheck2),
+      ent('materials', FolderOpen), ent('classDiary', NotebookPen),
+      { page: 'progressReport', labelKey: 'progressReport', icon: TrendingUp },
+      { page: 'academicHub', labelKey: 'substitutionPlanner', icon: CalendarClock }] },
+  { module: 'exam', labelKey: 'exam',
+    items: [ent('exams', FileQuestion),
+      { page: 'marksEntry', labelKey: 'marksEntry', icon: PenLine }, ent('marks', BarChart3),
+      ent('questions', Shapes), ent('papers', FileText), ent('mcqTests', MonitorPlay),
+      { page: 'mcqRunner', labelKey: 'mcqRunner', icon: Timer }, ent('mcqAttempts', ClipboardList),
+      ent('gradeScales', Scale), { page: 'examDay', labelKey: 'examDay', icon: ScanBarcode }] },
+  { module: 'finance', labelKey: 'finance',
+    items: [{ page: 'feeCollection', labelKey: 'feeCollection', icon: Wallet },
+      ent('feeStructures', Receipt), ent('invoices', ScrollText), ent('payments', HandCoins),
+      ent('accounts', Landmark), ent('expenses', Banknote), ent('payroll', Users),
+      { page: 'financePlans', labelKey: 'installments', icon: HandCoins },
+      ent('scholarships', Award)] },
+  { module: 'library', labelKey: 'library',
+    items: [ent('books', BookCopy), ent('bookIssues', BookmarkCheck)] },
+  { module: 'admin', labelKey: 'admin',
+    items: [ent('institutes', Building2), ent('branches', Layers), ent('certificates', Award),
+      ent('notices', Megaphone), ent('events', CalendarDays),
+      { page: 'guardianHub', labelKey: 'guardianHub', icon: MessageSquare },
+      { page: 'operationsHub', labelKey: 'operationsHub', icon: LayoutGrid },
+      { page: 'dataHealth', labelKey: 'dataHealth', icon: ShieldCheck },
+      { page: 'printStudio', labelKey: 'printStudio', icon: Printer }] },
+  { module: 'reports', labelKey: 'reports',
+    items: [{ page: 'reports', labelKey: 'reports', icon: BarChart3 }] },
+  { module: 'settings', labelKey: 'settings',
+    items: [{ page: 'settings', labelKey: 'settings', icon: SettingsIcon }] },
 ];
 
 type Phase = 'loading' | 'bridge-error' | 'setup' | 'activation' | 'login' | 'app';
@@ -61,7 +88,22 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('merqo-cm.nav') === 'collapsed'; } catch { return false; }
   });
-  const [mobileNav, setMobileNav] = useState(false);
+  /* Fluid responsive (ES): auto icon-rail at <=1100px effective width
+     (covers 1024 and 853 = 1280 @150% Windows scaling). */
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 1100);
+  useEffect(() => {
+    const on = () => setNarrow(window.innerWidth <= 1100);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  const rail = collapsed || narrow;
+  /* Rail tooltip is position:fixed (styles.css) so the nav scroll box
+     can never clip it; anchored to the hovered/focused button. */
+  const [railTip, setRailTip] = useState<{ label: string; top: number } | null>(null);
+  const showRailTip = (e: React.SyntheticEvent, label: string) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setRailTip({ label, top: r.top + r.height / 2 });
+  };
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQ, setPaletteQ] = useState('');
   const [paletteIdx, setPaletteIdx] = useState(0);
@@ -91,6 +133,15 @@ export default function App() {
   useEffect(() => {
     if (phase !== 'app') return;
     const h = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      if (!typing && e.key === '?' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        toast(lang === 'bn'
+          ? 'শর্টকাট: Ctrl+K কমান্ড, Ctrl+B নেভিগেশন, Ctrl+P প্রিন্ট স্টুডিও, Ctrl+F খুঁজুন'
+          : 'Shortcuts: Ctrl+K commands, Ctrl+B navigation, Ctrl+P print studio, Ctrl+F search');
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'k') {
@@ -99,11 +150,17 @@ export default function App() {
       } else if (k === 'b') {
         e.preventDefault();
         toggleCollapsed();
+      } else if (k === 'p') {
+        e.preventDefault();
+        setPage('printStudio');
+      } else if (k === 'f') {
+        e.preventDefault();
+        document.getElementById('global-search')?.focus();
       }
     };
     document.addEventListener('keydown', h);
     return () => document.removeEventListener('keydown', h);
-  }, [phase, toggleCollapsed]);
+  }, [phase, toggleCollapsed, lang, toast]);
 
   const institute: Row | null = status.institute ?? status.business ?? status.instituteProfile ?? null;
   const demo = !!(status.demo || status.readOnly);
@@ -178,7 +235,7 @@ export default function App() {
     } catch { /* keep current */ }
   }, []);
 
-  const nav = useCallback((p: string) => { setPage(p); setMobileNav(false); }, []);
+  const nav = useCallback((p: string) => { setPage(p); setRailTip(null); }, []);
 
   const logout = async () => {
     try { await call('auth.logout', {}); } catch { /* session gone */ }
@@ -240,19 +297,27 @@ export default function App() {
   }), [me, institute, status, nav, toast, can, refreshStatus, modules, demo]);
 
   if (phase === 'loading') {
-    return <div className="auth-wrap"><div className="auth-card center">
-      <MerqoLockup size={64} /><Spinner /></div><ToastHost toasts={toasts} /></div>;
+    return (
+      <div className="auth">
+        <div className="auth-loading">
+          <MerqoLockup size={72} dark />
+          <div className="spinner" role="status" aria-label={t('loading')} />
+        </div>
+        <ToastHost toasts={toasts} />
+      </div>
+    );
   }
   if (phase === 'bridge-error') {
     return (
-      <div className="auth-wrap"><div className="auth-card center">
-        <MerqoLockup size={64} />
-        <AlertTriangle size={30} className="warn-icon" />
-        <h2>{t('bridgeError')}</h2>
-        <p className="muted">{t('bridgeErrorSub')}</p>
+      <AuthLayout tagline={t('tagline')}>
+        <div className="page-eyebrow">{t('appName')}</div>
+        <h1>{t('bridgeError')}</h1>
+        <p className="auth-sub">{t('bridgeErrorSub')}</p>
+        <div className="banner warn"><AlertTriangle size={16} />
+          <span className="grow">{t('bridgeErrorSub')}</span></div>
         <button className="btn primary" onClick={bootstrap}>{t('retry')}</button>
-        <AuthFooter />
-      </div><ToastHost toasts={toasts} /></div>
+        <ToastHost toasts={toasts} />
+      </AuthLayout>
     );
   }
   if (phase === 'setup') return <SetupScreen status={status} toast={toast} onDone={bootstrap} />;
@@ -276,6 +341,14 @@ export default function App() {
       case 'routineGrid': return <RoutineGrid />;
       case 'reports': return <Reports />;
       case 'printStudio': return <PrintStudio />;
+      case 'guardianHub': return <GuardianHub />;
+      case 'progressReport': return <ProgressReportPage />;
+      case 'examDay': return <ExamDay />;
+      case 'academicHub': return <AcademicHub />;
+      case 'admissionInsights': return <AdmissionInsights />;
+      case 'financePlans': return <FinancePlans />;
+      case 'operationsHub': return <OperationsHub />;
+      case 'dataHealth': return <DataHealth />;
       case 'settings': return <Admin />;
       default: {
         const e = entityByKey(page);
@@ -286,7 +359,7 @@ export default function App() {
 
   const commands = (() => {
     const seen = new Set<string>();
-    const out: { id: string; label: string; group: string; icon?: React.ReactNode; run: () => void }[] = [];
+    const out: { id: string; label: string; group: string; icon: LucideIcon; run: () => void }[] = [];
     for (const group of visibleNav) {
       for (const item of group.items) {
         if (seen.has(item.page)) continue;
@@ -295,21 +368,39 @@ export default function App() {
         out.push({
           id: `page:${item.page}`,
           label: e ? entityLabel(e, lang) : t(item.labelKey!),
-          group: t(group.labelKey),
-          icon: item.icon ?? group.icon,
+          group: group.module === 'dashboard' ? (lang === 'bn' ? 'ওভারভিউ' : 'Overview') : t(group.labelKey),
+          icon: item.icon,
           run: () => nav(item.page),
         });
       }
     }
+    const quick: [string, string, string, LucideIcon][] = [
+      ['feeCollection', lang === 'bn' ? 'ফি নিন' : 'Collect Fee', 'collect fee payment', Wallet],
+      ['attendanceGrid', lang === 'bn' ? 'হাজিরা নিন' : 'Take Attendance', 'attendance present absent', ClipboardCheck],
+      ['guardianHub', lang === 'bn' ? 'বকেয়া তালিকা ও বার্তা কপি' : 'Defaulter Board & Copy Message', 'defaulter due copy message guardian', MessageSquare],
+      ['examDay', lang === 'bn' ? 'আসন পরিকল্পনা ও বারকোড প্রবেশ' : 'Seat Plan & Barcode Entry', 'seat plan barcode admit duty omr', ScanBarcode],
+      ['printStudio', lang === 'bn' ? 'প্রিন্ট স্টুডিও (Ctrl+P)' : 'Print Studio (Ctrl+P)', 'print admit marksheet', Printer],
+      ['dataHealth', lang === 'bn' ? 'ডেটা স্বাস্থ্য পরীক্ষা' : 'Run Data Health Check', 'data health duplicate merge', ShieldCheck],
+    ];
+    for (const [pageId, label, keywords, icon] of quick) {
+      if (!seen.has(pageId)) continue;
+      out.push({ id: `action:${pageId}:${keywords}`, label,
+        group: t('commandPalette'), icon, run: () => nav(pageId) });
+    }
     out.push(
+      { id: 'action:shortcuts', label: lang === 'bn' ? 'কীবোর্ড শর্টকাট (?)' : 'Keyboard Shortcuts (?)',
+        group: t('commandPalette'), icon: Keyboard,
+        run: () => toast(lang === 'bn'
+          ? 'শর্টকাট: Ctrl+K কমান্ড, Ctrl+B নেভিগেশন, Ctrl+P প্রিন্ট স্টুডিও, Ctrl+F খুঁজুন'
+          : 'Shortcuts: Ctrl+K commands, Ctrl+B navigation, Ctrl+P print studio, Ctrl+F search') },
       { id: 'action:language', label: lang === 'en' ? 'বাংলা' : 'English',
-        group: t('language'), icon: <Languages size={15} />,
+        group: t('language'), icon: Languages,
         run: () => setLang(lang === 'en' ? 'bn' : 'en') },
       { id: 'action:nav', label: collapsed ? t('expand') : t('collapse'),
-        group: t('commandPalette'), icon: collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />,
+        group: t('commandPalette'), icon: collapsed ? PanelLeftOpen : PanelLeftClose,
         run: toggleCollapsed },
       { id: 'action:logout', label: t('logout'), group: t('profile'),
-        icon: <LogOut size={15} />, run: () => { void logout(); } },
+        icon: LogOut, run: () => { void logout(); } },
     );
     const q = paletteQ.trim().toLowerCase();
     return q ? out.filter(c => c.label.toLowerCase().includes(q)
@@ -322,67 +413,120 @@ export default function App() {
     cmd.run();
   };
 
+  const instituteName = institute?.name ?? t('appName');
+  const userName = me?.name ?? me?.fullName ?? me?.username ?? t('profile');
+  const roleName = me?.roleName ?? me?.role_name ?? me?.role ?? '';
+  const overviewLabel = lang === 'bn' ? 'ওভারভিউ' : 'Overview';
+  const groupLabel = (g: NavGroup) => (g.module === 'dashboard' ? overviewLabel : t(g.labelKey));
+  const activeGroup = visibleNav.find(g => g.items.some(i => i.page === page));
+
   return (
     <Ctx.Provider value={appCtx}>
-      <div className={`shell ${collapsed ? 'collapsed' : ''}`}>
-        {mobileNav && <div className="nav-scrim" onClick={() => setMobileNav(false)} />}
-        <aside className={`sidebar ${mobileNav ? 'open' : ''}`}>
-          <div className="side-head">
-            <BusinessLogo logo={institute?.logoDataUrl ?? institute?.logo ?? status.logoDataUrl} name={institute?.name ?? 'MERQO'} size={collapsed ? 38 : 46} />
-            {!collapsed && (
-              <div className="side-identity">
-                <strong title={institute?.name}>{institute?.name ?? t('appName')}</strong>
-                <small>{greeting}{me?.name || me?.username ? `, ${me.name ?? me.username}` : ''}</small>
+      <div className={`shell${rail ? ' sidebar-collapsed' : ''}`}>
+        <aside className={`sidebar${rail ? ' collapsed' : ''}`}>
+          {/* Institute-first brand (ES): logo + name + greeting lead;
+              MERQO CM branding lives in the sidebar footer + About. */}
+          <div className="brand biz-brand" title={rail ? instituteName : undefined}>
+            <BusinessLogo logo={institute?.logoDataUrl ?? institute?.logo ?? status.logoDataUrl}
+              name={instituteName} size={rail ? 42 : 46} />
+            {!rail && (
+              <div className="brand-text">
+                <b title={instituteName}>{instituteName}</b>
+                <span className="biz-brand-sub"
+                  title={`${greeting}${me?.name || me?.username ? `, ${me.name ?? me.username}` : ''}`}>
+                  {greeting}{me?.name || me?.username ? `, ${me.name ?? me.username}` : ''}
+                </span>
               </div>
             )}
-            <button className="icon-btn side-close" onClick={() => setMobileNav(false)} aria-label={t('close')}>
-              <X size={18} /></button>
           </div>
-
-          <nav className="side-nav">
-            {visibleNav.map(group => (
-              <div key={group.module} className="nav-group">
-                {!collapsed && <p className="nav-group-label">{group.icon}{t(group.labelKey)}</p>}
+          {!rail && (demo
+            ? <span className="side-chip demo-chip"><Eye size={13} />
+                {lang === 'bn' ? 'ডেমো · শুধু দেখার জন্য' : 'Demo · View only'}</span>
+            : <span className="side-chip"><BadgeCheck size={13} />
+                {lang === 'bn' ? 'লাইসেন্সকৃত · অফলাইন' : 'Licensed · Offline'}</span>)}
+          <nav className="nav" aria-label={t('appName')} onScroll={() => setRailTip(null)}>
+            {visibleNav.map((group, gi) => (
+              <div key={group.module} style={{ display: 'contents' }}>
+                {!rail && <div className="nav-group">{groupLabel(group)}</div>}
+                {rail && gi > 0 && <div className="nav-group-sep" aria-hidden="true" />}
                 {group.items.map(item => {
                   const e = item.entity ? entityByKey(item.entity) : undefined;
                   const label = e ? entityLabel(e, lang) : t(item.labelKey!);
+                  const Icon = item.icon;
                   return (
                     <button key={item.page + label}
-                      className={`nav-item ${page === item.page ? 'sel' : ''}`}
-                      title={collapsed ? label : undefined}
-                      onClick={() => nav(item.page)}>
-                      {collapsed ? (item.icon ?? group.icon) : item.icon}
-                      {!collapsed && <span>{label}</span>}
+                      className={page === item.page ? 'active' : ''}
+                      onClick={() => nav(item.page)}
+                      title={rail ? undefined : label}
+                      aria-label={label}
+                      aria-current={page === item.page ? 'page' : undefined}
+                      onMouseEnter={rail ? ev => showRailTip(ev, label) : undefined}
+                      onMouseLeave={rail ? () => setRailTip(null) : undefined}
+                      onFocus={rail ? ev => showRailTip(ev, label) : undefined}
+                      onBlur={rail ? () => setRailTip(null) : undefined}>
+                      <span className="nav-ic"><Icon size={17} /></span>
+                      {!rail && <span className="lbl">{label}</span>}
                     </button>
                   );
                 })}
               </div>
             ))}
           </nav>
-
-          <div className="side-foot">
-            {collapsed
-              ? <MerqoMark size={34} />
-              : <MerqoLockup size={36} sub="MERQO COACHING MANAGEMENT SUITE" />}
-            <button className="icon-btn collapse-btn"
+          {rail && railTip && (
+            <span className="nav-tooltip-fixed" role="tooltip" style={{ top: railTip.top }}>
+              {railTip.label}
+            </span>
+          )}
+          <div className="side-card">
+            {!rail && (
+              <div className="side-biz">
+                <span className="avatar gold">{demo ? <Eye size={15} /> : businessInitials(String(userName))}</span>
+                <div className="side-biz-text grow">
+                  <b title={String(userName)}>{userName}</b>
+                  <span title={String(roleName)}>{roleName}</span>
+                </div>
+              </div>
+            )}
+            <div className="side-meta">
+              <span className="pill-dot" />
+              {!rail && <span>{demo
+                ? (lang === 'bn' ? 'ডেমো মোড' : 'Demo mode')
+                : (lang === 'bn' ? 'অফলাইন মোড' : 'Offline mode')}</span>}
+            </div>
+            <button className="side-collapse-btn" onClick={toggleCollapsed}
+              title={`${collapsed ? t('expand') : t('collapse')} (Ctrl+B)`}
               aria-label={collapsed ? t('expand') : t('collapse')}
-              title={collapsed ? t('expand') : t('collapse')}
-              onClick={toggleCollapsed}>
-              {collapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}
+              aria-expanded={!rail}>
+              {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+              {!rail && <span>{t('collapse')}</span>}
+              {!rail && <span className="kbd side-kbd">Ctrl+B</span>}
             </button>
           </div>
+          {rail
+            ? <div className="merqo-foot collapsed" title="Merqo CM — MERQO COACHING MANAGEMENT SUITE">
+                <MerqoMark size={36} /></div>
+            : <div className="merqo-foot">
+                <MerqoLockup size={34} dark sub="MERQO COACHING MANAGEMENT SUITE" /></div>}
         </aside>
 
-        <div className="main-col">
+        <div className="main">
           <header className="topbar">
-            <button className="icon-btn menu-btn" onClick={() => setMobileNav(true)} aria-label="Menu">
-              <Menu size={20} /></button>
-            <h1 className="top-title">{pageTitle}</h1>
-            <div className="global-search" ref={searchBoxRef}>
+            <div className="top-context">
+              <nav className="breadcrumbs top-crumbs" aria-label="Breadcrumb">
+                <span className="crumb">{activeGroup ? groupLabel(activeGroup) : overviewLabel}</span>
+                <ChevronRight size={12} style={{ flex: 'none' }} />
+                <span className="crumb crumb-current">{pageTitle}</span>
+                <span className="crumb-sep crumb-business-sep">·</span>
+                <span className="crumb crumb-business" title={instituteName}>{instituteName}</span>
+              </nav>
+            </div>
+            <div className="search grow topbar-search" ref={searchBoxRef}>
               <Search size={16} />
-              <input className="input" placeholder={t('searchAll')} value={searchQ}
+              <input id="global-search" placeholder={t('searchAll')} value={searchQ} aria-label={t('searchAll')}
                 onChange={e => runSearch(e.target.value)}
-                onFocus={() => { if (searchQ) setSearchOpen(true); }} />
+                onFocus={() => { if (searchQ) setSearchOpen(true); }}
+                onKeyDown={e => { if (e.key === 'Escape') setSearchOpen(false); }} />
+              <span className="kbd">Ctrl K</span>
               {searchOpen && (
                 <div className="search-menu">
                   {searching ? <p className="muted pad-sm">{t('searching')}</p>
@@ -403,27 +547,35 @@ export default function App() {
                 </div>
               )}
             </div>
-            <div className="top-actions">
-              <button className="btn ghost small palette-btn" title={t('commandPalette')}
-                onClick={() => { setPaletteQ(''); setPaletteIdx(0); setPaletteOpen(true); }}>
-                <Command size={15} /><kbd>Ctrl K</kbd></button>
-              <button className="btn ghost small lang-btn" onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}
-                title={t('language')}>
-                <Languages size={15} />{lang === 'en' ? 'বাংলা' : 'English'}</button>
-              <div className="user-chip" title={me?.username ?? ''}>
-                <span className="avatar"><GraduationCap size={16} /></span>
-                <span className="user-text">
-                  <strong>{me?.name ?? me?.fullName ?? me?.username ?? t('profile')}</strong>
-                  <small>{me?.roleName ?? me?.role_name ?? me?.role ?? ''}</small>
-                </span>
+            <LangSwitch />
+            <button className="icon-btn topbar-btn" title={`${t('commandPalette')} (Ctrl+K)`}
+              aria-label={t('commandPalette')}
+              onClick={() => { setPaletteQ(''); setPaletteIdx(0); setPaletteOpen(true); }}>
+              <Command size={17} /></button>
+            <button className="icon-btn topbar-btn topbar-shortcuts-btn"
+              title={t('paletteHint')} aria-label={t('commandPalette')}
+              onClick={() => { setPaletteQ(''); setPaletteIdx(0); setPaletteOpen(true); }}>
+              <Keyboard size={17} /></button>
+            <div className="user-chip" title={`${userName}${roleName ? ` · ${roleName}` : ''}`}>
+              <span className="avatar">{demo ? <Eye size={15} /> : businessInitials(String(userName))}</span>
+              <div className="u-text">
+                <div className="u-name">{userName}</div>
+                <div className="u-role">{roleName}</div>
               </div>
-              <button className="icon-btn" onClick={logout} title={t('logout')} aria-label={t('logout')}>
-                <LogOut size={18} /></button>
             </div>
+            <button className="btn topbar-logout" onClick={logout} title={t('logout')}>
+              <LogOut size={15} /> <span className="logout-lbl">{t('logout')}</span></button>
           </header>
 
-          {demo && <div className="demo-banner" role="note">{t('demoBanner')}</div>}
-          <main className="content">{renderPage()}</main>
+          {demo && (
+            <div className="demo-banner" role="note">
+              <span className="demo-banner-ic"><Eye size={17} /></span>
+              <span className="grow">{t('demoBanner')}</span>
+            </div>
+          )}
+          <main className="content">
+            <div className="page-enter" key={page}>{renderPage()}</div>
+          </main>
           <footer className="app-footer">
             <span>Merqo CM · {t('appName')}</span>
             <span>{t('productOf')} · Shohan Khan · merqoonline@gmail.com</span>
@@ -431,9 +583,10 @@ export default function App() {
         </div>
       </div>
       {paletteOpen && (
-        <div className="modal-backdrop palette-backdrop" role="dialog" aria-modal="true"
-          aria-label={t('commandPalette')} onClick={() => setPaletteOpen(false)}>
-          <div className="modal palette" onClick={e => e.stopPropagation()}>
+        <div className="overlay palette-overlay" role="dialog" aria-modal="true"
+          aria-label={t('commandPalette')}
+          onMouseDown={e => { if (e.target === e.currentTarget) setPaletteOpen(false); }}>
+          <div className="palette">
             <div className="palette-input">
               <Search size={18} />
               <input autoFocus value={paletteQ} placeholder={t('searchAll')}
@@ -452,20 +605,25 @@ export default function App() {
                     runCommand(paletteIdx);
                   }
                 }} />
-              <button className="icon-btn" aria-label={t('close')}
-                onClick={() => setPaletteOpen(false)}><X size={17} /></button>
+              <span className="kbd">Esc</span>
             </div>
             <div className="palette-list" role="listbox" aria-label={t('commandPalette')}>
               {commands.length === 0
                 ? <p className="muted pad-sm">{t('searchNoResult')}</p>
-                : commands.map((c, i) => (
-                  <button key={c.id} role="option" aria-selected={i === paletteIdx}
-                    className={`palette-item ${i === paletteIdx ? 'sel' : ''}`}
-                    onMouseEnter={() => setPaletteIdx(i)}
-                    onClick={() => runCommand(i)}>
-                    {c.icon}<span>{c.label}</span><small>{c.group}</small>
-                  </button>
-                ))}
+                : commands.map((c, i) => {
+                  const Icon = c.icon;
+                  return (
+                    <button key={c.id} role="option" aria-selected={i === paletteIdx}
+                      className={`palette-item ${i === paletteIdx ? 'active sel' : ''}`}
+                      onMouseEnter={() => setPaletteIdx(i)}
+                      onClick={() => runCommand(i)}>
+                      <span className="nav-ic palette-ic"><Icon size={16} /></span>
+                      <span className="palette-label">{c.label}</span>
+                      <span className="palette-group-lbl">{c.group}</span>
+                      {i === paletteIdx && <span className="kbd">Enter</span>}
+                    </button>
+                  );
+                })}
             </div>
             <p className="palette-hint">{t('paletteHint')}</p>
           </div>
@@ -476,13 +634,70 @@ export default function App() {
   );
 }
 
-function AuthFooter() {
-  const { t } = useLang();
-  return <p className="auth-foot">{t('productOf')} · Shohan Khan · merqoonline@gmail.com</p>;
+/** EN / বাংলা segmented toggle (ES lang-switcher). */
+function LangSwitch() {
+  const { t, lang, setLang } = useLang();
+  return (
+    <div className="lang-switcher" role="group" aria-label={t('language')} title={t('language')}>
+      <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
+      <button type="button" aria-pressed={lang === 'bn'} onClick={() => setLang('bn')}>বাংলা</button>
+    </div>
+  );
+}
+
+/** Two-panel auth layout (ES): emerald brand panel + form panel.
+ *  Institute-first when known (login), MERQO CM lockup leads otherwise;
+ *  collapses to a brand strip on narrow windows. */
+function AuthLayout({ wide, tagline, children, logo, instituteName }: {
+  wide?: boolean;
+  tagline: React.ReactNode;
+  children: React.ReactNode;
+  logo?: string | null;
+  instituteName?: string | null;
+}) {
+  const { t, lang } = useLang();
+  return (
+    <div className="auth">
+      <div className={`auth-shell ${wide ? 'wide' : ''}`}>
+        <aside className="auth-brand">
+          {instituteName ? (
+            <div className="brand biz-brand auth-biz-brand">
+              <BusinessLogo logo={logo} name={instituteName} size={56} />
+              <div className="brand-text"><b title={instituteName}>{instituteName}</b>
+                <span className="biz-brand-sub">Merqo CM · MERQO COACHING MANAGEMENT SUITE</span></div>
+            </div>
+          ) : (
+            <div className="brand auth-merqo-brand">
+              <MerqoLockup size={60} dark />
+            </div>
+          )}
+          <div className="auth-tagline">{tagline}</div>
+          <ul className="auth-points">
+            <li><span className="pt-ic"><WifiOff size={15} /></span>
+              {lang === 'bn' ? 'সম্পূর্ণ অফলাইন — ইন্টারনেট ছাড়াই সব কাজ' : 'Fully offline — everything works without internet'}</li>
+            <li><span className="pt-ic"><Wallet size={15} /></span>
+              {lang === 'bn' ? 'বিকাশ, নগদ, রকেট ও ব্যাংক পেমেন্টের হিসাব' : 'bKash, Nagad, Rocket and bank payment records'}</li>
+            <li><span className="pt-ic"><Printer size={15} /></span>
+              {lang === 'bn' ? 'A4 প্রিন্ট — রসিদ, রিপোর্ট, সার্টিফিকেট' : 'A4 printing — receipts, reports, certificates'}</li>
+            <li><span className="pt-ic"><DatabaseBackup size={15} /></span>
+              {lang === 'bn' ? 'আপনার ডেটা আপনার কম্পিউটারেই থাকে' : 'Your data stays on your own computer'}</li>
+          </ul>
+          <div className="auth-foot">
+            <MerqoLockup size={34} dark />
+            <span className="auth-foot-product">{t('productOf')} · Shohan Khan · merqoonline@gmail.com</span>
+          </div>
+        </aside>
+        <section className="auth-form">
+          <div className="auth-lang"><LangSwitch /></div>
+          {children}
+        </section>
+      </div>
+    </div>
+  );
 }
 
 function LoginScreen({ status, institute, toast, onDone }: any) {
-  const { t, lang, setLang } = useLang();
+  const { t } = useLang();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -498,33 +713,29 @@ function LoginScreen({ status, institute, toast, onDone }: any) {
     setBusy(false);
   };
   return (
-    <div className="auth-wrap">
-      <form className="auth-card" onSubmit={submit}>
-        <div className="auth-brand">
-          {(institute?.logoDataUrl ?? institute?.logo)
-            ? <BusinessLogo logo={institute.logoDataUrl ?? institute.logo} name={institute.name} size={58} />
-            : <MerqoLockup size={58} />}
-          {institute?.name && <h2>{institute.name}</h2>}
-        </div>
-        <h2>{t('welcomeBack')}</h2>
-        <p className="muted">{t('loginSub')}</p>
+    <AuthLayout tagline={t('tagline')}
+      logo={institute?.logoDataUrl ?? institute?.logo}
+      instituteName={institute?.name ?? null}>
+      <form onSubmit={submit}>
+        <div className="page-eyebrow">{t('login')}</div>
+        <h1>{t('welcomeBack')}</h1>
+        <p className="auth-sub">{t('loginSub')}</p>
         {status?.demo && <p className="demo-note">{t('demoBanner')}</p>}
-        <label className="form-field"><span>{t('username')}</span>
-          <input className="input" autoFocus value={username} onChange={e => setUsername(e.target.value)} required /></label>
-        <label className="form-field"><span>{t('password')}</span>
-          <input type="password" className="input" value={password} onChange={e => setPassword(e.target.value)} required /></label>
-        {error && <p className="form-error">{error}</p>}
-        <button className="btn primary block" disabled={busy}>{busy ? t('loading') : t('login')}</button>
-        <button type="button" className="link-btn center" onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}>
-          <Languages size={14} /> {lang === 'en' ? 'বাংলা' : 'English'}</button>
-        <AuthFooter />
+        <div className="form-field"><span>{t('username')}</span>
+          <input autoFocus value={username} onChange={e => setUsername(e.target.value)} required /></div>
+        <div className="form-field"><span>{t('password')}</span>
+          <input type="password" value={password} onChange={e => setPassword(e.target.value)} required /></div>
+        {error && <div className="error-box" role="alert"><AlertTriangle size={16} />
+          <span className="grow">{error}</span></div>}
+        <button className="btn primary" disabled={busy}>{busy ? t('loading') : t('login')}</button>
+        <p className="auth-note"><WifiOff size={15} /><span>{t('tagline')}</span></p>
       </form>
-    </div>
+    </AuthLayout>
   );
 }
 
 function SetupScreen({ status, toast, onDone }: any) {
-  const { t, lang, setLang, opt } = useLang();
+  const { t, lang, opt } = useLang();
   const [form, setForm] = useState<Row>({
     name: '', category: 'Academic Coaching', owner_name: '', phone: '', email: '', address: '',
     adminName: '', username: 'admin', password: '', seedDemo: false,
@@ -557,57 +768,57 @@ function SetupScreen({ status, toast, onDone }: any) {
   };
   const categories = entityByKey('institutes')!.fields.find(f => f.key === 'category')!.options!;
   return (
-    <div className="auth-wrap">
-      <form className="auth-card wide" onSubmit={submit}>
-        <div className="auth-brand"><MerqoLockup size={58} /></div>
-        <h2>{t('setup')}</h2>
-        <p className="muted">{t('setupSub')}</p>
+    <AuthLayout wide tagline={t('tagline')}>
+      <form onSubmit={submit}>
+        <div className="page-eyebrow">{t('setup')}</div>
+        <h1>{t('setup')}</h1>
+        <p className="auth-sub">{t('setupSub')}</p>
+        <div className="section-title">{t('instituteProfile')}</div>
         <div className="form-grid">
-          <label className="form-field span2"><span>{t('instituteName')} *</span>
-            <input className="input" autoFocus required value={form.name} onChange={e => set('name', e.target.value)} /></label>
-          <label className="form-field"><span>{lang === 'bn' ? 'ধরন' : 'Category'}</span>
-            <select className="input" value={form.category} onChange={e => set('category', e.target.value)}>
+          <div className="form-field span2"><span>{t('instituteName')} *</span>
+            <input autoFocus required value={form.name} onChange={e => set('name', e.target.value)} /></div>
+          <div className="form-field"><span>{lang === 'bn' ? 'ধরন' : 'Category'}</span>
+            <select value={form.category} onChange={e => set('category', e.target.value)}>
               {categories.map(c => <option key={c} value={c}>{opt(c)}</option>)}
-            </select></label>
-          <label className="form-field"><span>{t('ownerName')} *</span>
-            <input className="input" required value={form.owner_name} onChange={e => set('owner_name', e.target.value)} /></label>
-          <label className="form-field"><span>{lang === 'bn' ? 'মোবাইল' : 'Phone'}</span>
-            <input className="input" type="tel" value={form.phone} onChange={e => set('phone', e.target.value)} /></label>
-          <label className="form-field"><span>{lang === 'bn' ? 'ইমেইল' : 'Email'}</span>
-            <input className="input" type="email" value={form.email} onChange={e => set('email', e.target.value)} /></label>
-          <label className="form-field span2"><span>{lang === 'bn' ? 'ঠিকানা' : 'Address'}</span>
-            <textarea className="input" rows={2} value={form.address} onChange={e => set('address', e.target.value)} /></label>
+            </select></div>
+          <div className="form-field"><span>{t('ownerName')} *</span>
+            <input required value={form.owner_name} onChange={e => set('owner_name', e.target.value)} /></div>
+          <div className="form-field"><span>{lang === 'bn' ? 'মোবাইল' : 'Phone'}</span>
+            <input type="tel" value={form.phone} onChange={e => set('phone', e.target.value)} /></div>
+          <div className="form-field"><span>{lang === 'bn' ? 'ইমেইল' : 'Email'}</span>
+            <input type="email" value={form.email} onChange={e => set('email', e.target.value)} /></div>
+          <div className="form-field span2"><span>{lang === 'bn' ? 'ঠিকানা' : 'Address'}</span>
+            <textarea rows={2} value={form.address} onChange={e => set('address', e.target.value)} /></div>
         </div>
-        <h3>{t('adminAccount')}</h3>
+        <div className="section-title">{t('adminAccount')}</div>
         <div className="form-grid">
-          <label className="form-field"><span>{t('fullName')}</span>
-            <input className="input" value={form.adminName} onChange={e => set('adminName', e.target.value)} /></label>
-          <label className="form-field"><span>{t('username')} *</span>
-            <input className="input" required value={form.username} onChange={e => set('username', e.target.value)} /></label>
-          <label className="form-field span2"><span>{t('password')} *</span>
-            <input type="password" className="input" required minLength={6} value={form.password}
-              onChange={e => set('password', e.target.value)} /></label>
+          <div className="form-field"><span>{t('fullName')}</span>
+            <input value={form.adminName} onChange={e => set('adminName', e.target.value)} /></div>
+          <div className="form-field"><span>{t('username')} *</span>
+            <input required value={form.username} onChange={e => set('username', e.target.value)} /></div>
+          <div className="form-field span2"><span>{t('password')} *</span>
+            <input type="password" required minLength={6} value={form.password}
+              onChange={e => set('password', e.target.value)} /></div>
         </div>
         <label className="seed-choice">
           <input type="checkbox" checked={form.seedDemo} onChange={e => set('seedDemo', e.target.checked)} />
           <span><strong>{t('seedDemo')}</strong><small>{t('seedDemoHint')}</small></span>
         </label>
-        {!form.seedDemo && <p className="muted small">{t('startFresh')}</p>}
-        {error && <p className="form-error">{error}</p>}
-        <button className="btn primary block" disabled={busy}>{busy ? t('loading') : t('createInstitute')}</button>
-        <button type="button" className="link-btn center" onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}>
-          <Languages size={14} /> {lang === 'en' ? 'বাংলা' : 'English'}</button>
-        <AuthFooter />
+        {!form.seedDemo && <p className="auth-note"><ShieldCheck size={15} /><span>{t('startFresh')}</span></p>}
+        {error && <div className="error-box" role="alert"><AlertTriangle size={16} />
+          <span className="grow">{error}</span></div>}
+        <button className="btn primary" disabled={busy}>{busy ? t('loading') : t('createInstitute')}</button>
       </form>
-    </div>
+    </AuthLayout>
   );
 }
 
 function ActivationScreen({ status, toast, onDone }: any) {
-  const { t, lang, setLang } = useLang();
+  const { t, lang } = useLang();
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   const deviceToken = status?.deviceToken ?? status?.deviceId ?? status?.fingerprint ?? '';
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -623,40 +834,54 @@ function ActivationScreen({ status, toast, onDone }: any) {
   };
 
   return (
-    <div className="auth-wrap">
-      <div className="auth-card">
-        <div className="auth-brand"><MerqoLockup size={58} /></div>
-        <h2>{t('activation')}</h2>
-        <p className="muted">{t('activationSub')}</p>
-        {deviceToken && (
-          <div className="device-token">
-            <span>{t('deviceToken')}</span>
-            <code>{deviceToken}</code>
-            <button className="btn ghost small" onClick={async () => {
-              try { await navigator.clipboard.writeText(String(deviceToken)); toast(t('copied')); } catch { /* ignore */ }
-            }}><Copy size={14} />{t('copy')}</button>
-            <small>{t('deviceTokenHint')}</small>
-          </div>
-        )}
-        <label className="form-field"><span>{t('licenseKey')}</span>
-          <textarea className="input mono" rows={4} value={key} onChange={e => setKey(e.target.value)}
-            placeholder="MERQ…" /></label>
-        <div className="quick-row">
-          <button className="btn ghost" onClick={() => fileRef.current?.click()}>
-            <Upload size={15} />{t('uploadKeyFile')}</button>
-          <input ref={fileRef} type="file" accept=".txt,text/plain" hidden onChange={async e => {
-            const f = e.target.files?.[0]; e.target.value = '';
-            if (f) setKey((await f.text()).trim());
-          }} />
+    <AuthLayout tagline={t('tagline')}>
+      <div className="page-eyebrow">{t('activation')}</div>
+      <h1>{t('activation')}</h1>
+      <p className="auth-sub">{t('activationSub')}</p>
+      {deviceToken && (
+        <div className="device-token">
+          <span>{t('deviceToken')}</span>
+          <code>{deviceToken}</code>
+          <button type="button" className="btn outline sm" onClick={async () => {
+            try { await navigator.clipboard.writeText(String(deviceToken)); toast(t('copied')); } catch { /* ignore */ }
+          }}><Copy size={14} />{t('copy')}</button>
+          <small>{t('deviceTokenHint')}</small>
         </div>
-        {error && <p className="form-error">{error}</p>}
-        <button className="btn primary block" disabled={busy} onClick={activate}>
-          {busy ? t('loading') : t('activate')}</button>
-        <button type="button" className="link-btn center" onClick={() => setLang(lang === 'en' ? 'bn' : 'en')}>
-          <Languages size={14} /> {lang === 'en' ? 'বাংলা' : 'English'}</button>
-        <AuthFooter />
+      )}
+      <div className={`licence-drop${dragOver ? ' drag-over' : ''}`} role="button" tabIndex={0}
+        onClick={() => fileRef.current?.click()}
+        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); } }}
+        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={async e => {
+          e.preventDefault(); setDragOver(false);
+          const f = e.dataTransfer.files?.[0];
+          if (f) setKey((await f.text()).trim());
+        }}>
+        <span className="licence-drop-ic"><Upload size={20} /></span>
+        <span className="grow">
+          <b>{t('uploadKeyFile')}</b>
+          <span className="licence-drop-hint">
+            {lang === 'bn' ? 'লাইসেন্স ফাইলটি এখানে টেনে আনুন বা ক্লিক করে বাছুন' : 'Drag the licence file here or click to choose it'}
+          </span>
+        </span>
+        <span className="btn outline sm">{t('chooseFile')}</span>
       </div>
-    </div>
+      <input ref={fileRef} type="file" accept=".txt,text/plain" hidden onChange={async e => {
+        const f = e.target.files?.[0]; e.target.value = '';
+        if (f) setKey((await f.text()).trim());
+      }} />
+      <div className="auth-or"><span>{lang === 'bn' ? 'অথবা কী পেস্ট করুন' : 'Or paste the key'}</span></div>
+      <div className="form-field"><span>{t('licenseKey')}</span>
+        <textarea className="mono" rows={4} value={key} onChange={e => setKey(e.target.value)}
+          placeholder="MERQ…" /></div>
+      {error && <div className="error-box" role="alert"><AlertTriangle size={16} />
+        <span className="grow">{error}</span></div>}
+      <button type="button" className="btn primary" disabled={busy} onClick={activate}>
+        {busy ? t('loading') : t('activate')}</button>
+      <p className="auth-note"><ShieldCheck size={15} />
+        <span>{t('productOf')} · merqoonline@gmail.com</span></p>
+    </AuthLayout>
   );
 }
 

@@ -8,7 +8,7 @@ Bangladesh: admission, batches, routine, attendance, exams, question papers,
 MCQ tests, fees, due tracking, payroll, accounts, certificates and A4
 printing — in Bengali and English, with no internet required for daily work.
 
-> **Status: v0.1.0 owner-test build.** Not yet production-verified for sale.
+> **Status: v0.2.0 owner-test build.** Not yet production-verified for sale.
 > Physical A4 printing, a real multi-PC LAN test, license activation on the
 > final signed-off build and trademark/domain clearance still have to be
 > verified on real hardware before commercial release. See

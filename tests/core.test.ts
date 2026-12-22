@@ -961,7 +961,7 @@ describe('i18n parity, BN digits, payment order, print and theme rules', () => {
   });
 
   it('A4-only printing: every kind is 210x297 or 297x210, no thermal geometry in src', () => {
-    expect(PRINT_KINDS).toHaveLength(16);
+    expect(PRINT_KINDS).toHaveLength(32);
     for (const kind of PRINT_KINDS) {
       const html = renderPrintDocument(kind, {}, { authorized: true });
       expect(html, kind).toMatch(/@page\{size:(210mm 297mm|297mm 210mm);margin:/);

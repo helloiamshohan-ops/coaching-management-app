@@ -438,7 +438,11 @@ export function generateMonthlyInvoices(db: Db, instituteId: string, period: str
           AND category=? AND COALESCE(status,'')<>'Cancelled'${notDeleted(db,'invoices')} LIMIT 1`, instituteId, enr.id, period, line.category);
         if (exists) { skipped++; continue; }
         const pct = Math.min(Math.max(Number(enr.discount_pct) || 0, 0), 100);
-        const discount = Math.round((line.amount * pct) / 100);
+        const enrollmentDiscount = Math.round((line.amount * pct) / 100);
+        // Active scholarship award (date-gated) competes with, never stacks
+        // on, the enrollment discount — one discount path per invoice.
+        const discount = Math.min(line.amount, Math.max(enrollmentDiscount,
+          scholarshipDiscountFor(db, instituteId, String(enr.student_id), line.amount, date)));
         const inv = createInvoice(db, {
           institute_id: instituteId, student_id: String(enr.student_id), enrollment_id: String(enr.id),
           category: line.category, period, amount: line.amount, discount,
@@ -926,7 +930,24 @@ function teacherUnits(db: Db, instituteId: string, teacher: Row, period: string,
       ? scalar(db, `SELECT COUNT(*) FROM attendance WHERE institute_id=? AND person_type='Teacher'
           AND person_id=? AND substr(date,1,7)=? AND status IN ('Present','Late')`, instituteId, teacher.id, period)
       : 0;
-    return { units: model === 'Per Hour' ? present * (opts.hoursPerClass ?? 1) : present, commissionBase };
+    // Confirmed substituted classes count for the substitute (Per Class /
+    // Per Hour), except on dates the teacher already has a Present/Late
+    // attendance record — that day is already counted once above.
+    let substituted = 0;
+    if (hasTable(db, 'substitutions')) {
+      const presentDates = hasTable(db, 'attendance')
+        ? new Set(all(db, `SELECT DISTINCT date FROM attendance WHERE institute_id=?
+            AND person_type='Teacher' AND person_id=? AND substr(date,1,7)=?
+            AND status IN ('Present','Late')`, instituteId, teacher.id, period)
+          .map((r) => String(r.date)))
+        : new Set<string>();
+      substituted = all(db, `SELECT date FROM substitutions WHERE institute_id=?
+          AND substitute_teacher_id=? AND substr(date,1,7)=?
+          AND status IN ('Confirmed','Completed')`, instituteId, teacher.id, period)
+        .filter((r) => !presentDates.has(String(r.date))).length;
+    }
+    const classes = present + substituted;
+    return { units: model === 'Per Hour' ? classes * (opts.hoursPerClass ?? 1) : classes, commissionBase };
   }
   if (model === 'Per Student') {
     const students = scalar(db, `SELECT COUNT(DISTINCT e.student_id) FROM enrollments e
@@ -1396,6 +1417,313 @@ export function reconcile(db: Db, instituteId: string) {
 }
 export const verifyInvariants = reconcile;
 
+
+// ---------------------------------------------------------------------------
+// Competitor-gap waves 1-2 (docs/COMPETITOR_GAP_CM.md §5-6): defaulter
+// workflow, installment plans, scholarship schemes. All money stays integer
+// paisa and every taka still flows through createInvoice/ledger postings —
+// these features annotate or schedule billing, they never create a second
+// money path, so billed/collected/receivable/advance invariants are intact.
+// ---------------------------------------------------------------------------
+
+// --- 2. Fee defaulter workflow (ageing + promise-to-pay + reminder log) ----
+export function defaulterList(db: Db, instituteId: string,
+  opts: { asOf?: string; branch_id?: string } = {}) {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  const asOf = assertDate(opts.asOf || today(), 'asOf');
+  const dues = dueList(db, instituteId, { asOf, branch_id: opts.branch_id });
+  const students = hasTable(db, 'students')
+    ? new Map(all(db, `SELECT * FROM students WHERE institute_id=?${notDeleted(db, 'students')}`,
+      instituteId).map((s) => [String(s.id), s])) : new Map<string, Row>();
+  const batchNames = hasTable(db, 'batches')
+    ? new Map(all(db, `SELECT id,name FROM batches WHERE institute_id=?${notDeleted(db, 'batches')}`,
+      instituteId).map((b) => [String(b.id), String(b.name ?? '')])) : new Map<string, string>();
+  const batchByStudent = new Map<string, string>();
+  if (hasTable(db, 'enrollments')) {
+    for (const e of all(db, `SELECT student_id,batch_id FROM enrollments
+        WHERE institute_id=? AND COALESCE(status,'Active')='Active'${notDeleted(db, 'enrollments')}`,
+      instituteId)) {
+      if (e.batch_id && !batchByStudent.has(String(e.student_id))) {
+        batchByStudent.set(String(e.student_id), String(e.batch_id));
+      }
+    }
+  }
+  const followups = hasTable(db, 'fee_followups')
+    ? all(db, `SELECT * FROM fee_followups WHERE institute_id=?${notDeleted(db, 'fee_followups')}
+        ORDER BY date DESC, created_at DESC`, instituteId) : [];
+  const latestByStudent = new Map<string, Row>();
+  for (const f of followups) {
+    if (!latestByStudent.has(String(f.student_id))) latestByStudent.set(String(f.student_id), f);
+  }
+  const stageFor = (aging: Record<string, number>): string =>
+    aging['90+'] > 0 ? 'Final Notice' : aging['61-90'] > 0 ? 'Owner Review'
+      : aging['31-60'] > 0 ? 'Guardian Call' : aging['1-30'] > 0 ? 'Follow-up' : 'Reminder';
+  const studentsOut = dues.students.map((s: Row) => {
+    const student = students.get(String(s.student_id));
+    const last = latestByStudent.get(String(s.student_id)) ?? null;
+    const promiseDate = last?.promise_date ? String(last.promise_date).slice(0, 10) : null;
+    return { ...s,
+      guardian_phone: student?.guardian_phone ?? student?.phone ?? null,
+      batch_id: batchByStudent.get(String(s.student_id)) ?? null,
+      batch_name: batchNames.get(batchByStudent.get(String(s.student_id)) ?? '') ?? null,
+      stage: stageFor(s.aging),
+      last_followup: last,
+      promise_date: promiseDate,
+      promised_amount: last ? Number(last.promised_amount ?? 0) : 0,
+      promise_due_today: promiseDate === asOf,
+      promise_overdue: !!promiseDate && promiseDate < asOf,
+    };
+  });
+  return { asOf, total_due: dues.total_due, invoice_count: dues.invoice_count,
+    aging: dues.aging, items: dues.items, students: studentsOut,
+    promisesDueToday: studentsOut.filter((s: Row) => s.promise_due_today),
+    promisesOverdue: studentsOut.filter((s: Row) => s.promise_overdue),
+    // Workflow annotations only: totals reconcile exactly with dueList.
+    reconcilesWithDueList: dues.total_due ===
+      studentsOut.reduce((sum: number, s: Row) => sum + Number(s.due ?? 0), 0) };
+}
+export function logFeeFollowup(db: Db, instituteId: string, input: {
+  student_id: string; invoice_id?: string | null; date?: string; channel?: string;
+  promise_date?: string | null; promised_amount?: number; outcome?: string;
+  staff_name?: string; notes?: string;
+}): Row {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  if (!hasTable(db, 'fee_followups')) throw new Error('fee_followups table is not available');
+  const student = getRow(db, 'students', input.student_id);
+  if (hasTable(db, 'students') && (!student || String(student.institute_id) !== instituteId)) {
+    throw new Error(`student not found: ${input.student_id}`);
+  }
+  const channels = ['Call', 'Visit', 'Message Copied', 'Guardian Meeting', 'Other'];
+  const outcomes = ['Promised', 'Paid', 'No Answer', 'Refused', 'Wrong Number', 'Will Visit', 'Other'];
+  const channel = input.channel ?? 'Call';
+  const outcome = input.outcome ?? 'Promised';
+  if (!channels.includes(channel)) throw new Error(`channel must be one of ${channels.join(', ')}`);
+  if (!outcomes.includes(outcome)) throw new Error(`outcome must be one of ${outcomes.join(', ')}`);
+  return insert(db, 'fee_followups', { institute_id: instituteId,
+    student_id: input.student_id, invoice_id: input.invoice_id ?? null,
+    date: assertDate(input.date || today(), 'date'), channel,
+    promise_date: input.promise_date ? assertDate(input.promise_date, 'promise_date') : null,
+    promised_amount: paisa0(input.promised_amount, 'promised_amount'),
+    outcome, staff_name: input.staff_name ?? null, notes: input.notes ?? null });
+}
+
+// --- 10. Installment plans --------------------------------------------------
+/** Split integer paisa; the last installment absorbs the remainder. */
+export function splitInstallments(total: number, count: number): number[] {
+  assertPaisa(total, 'total_amount');
+  if (!Number.isInteger(count) || count < 1 || count > 60) {
+    throw new Error('installment count must be between 1 and 60');
+  }
+  const base = Math.floor(total / count);
+  const parts = Array.from({ length: count }, () => base);
+  parts[count - 1] = total - base * (count - 1);
+  return parts;
+}
+export function addMonthsClamped(date: string, months: number): string {
+  assertDate(date);
+  const [y, m, d] = date.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const day = Math.min(d, lastDay);
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+export function createInstallmentPlan(db: Db, instituteId: string, input: {
+  student_id: string; enrollment_id?: string | null; category?: string;
+  total_amount: number; installment_count: number; interval_months?: number;
+  first_due_date: string; branch_id?: string | null; date?: string; notes?: string;
+}) {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  if (!hasTable(db, 'installment_plans')) throw new Error('installment_plans table is not available');
+  const total = assertPaisa(input.total_amount, 'total_amount');
+  const count = Math.trunc(Number(input.installment_count));
+  const interval = Math.max(Math.trunc(Number(input.interval_months ?? 1)), 1);
+  const firstDue = assertDate(input.first_due_date, 'first_due_date');
+  const parts = splitInstallments(total, count);
+  return financeTx(db, () => {
+    const plan = insert(db, 'installment_plans', { institute_id: instituteId,
+      student_id: input.student_id, enrollment_id: input.enrollment_id ?? null,
+      category: input.category || 'Course Fee', total_amount: total,
+      installment_count: count, interval_months: interval, first_due_date: firstDue,
+      branch_id: input.branch_id ?? null, status: 'Active', notes: input.notes ?? null });
+    const invoices: Row[] = [];
+    parts.forEach((amount, i) => {
+      if (amount <= 0) return;
+      const dueDate = addMonthsClamped(firstDue, i * interval);
+      const inv = createInvoice(db, { institute_id: instituteId,
+        student_id: input.student_id, enrollment_id: input.enrollment_id ?? null,
+        category: input.category || 'Course Fee', period: dueDate.slice(0, 7),
+        amount, due_date: dueDate, branch_id: input.branch_id ?? null,
+        date: input.date || today(),
+        notes: `Installment ${i + 1} of ${count}` });
+      if (columns(db, 'invoices').has('installment_plan_id')) {
+        update(db, 'invoices', String(inv.id),
+          { installment_plan_id: plan.id, installment_no: i + 1 });
+      }
+      invoices.push({ ...getRow(db, 'invoices', String(inv.id)), installment_no: i + 1, due: inv.due });
+    });
+    return { plan: getRow(db, 'installment_plans', String(plan.id)) ?? plan,
+      invoices, total_amount: total, installment_count: count };
+  });
+}
+export function installmentPlanProgress(db: Db, instituteId: string, planId: string) {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  const plan = getRow(db, 'installment_plans', planId);
+  if (!plan || String(plan.institute_id) !== instituteId) throw new Error(`installment plan not found: ${planId}`);
+  const invoices = columns(db, 'invoices').has('installment_plan_id')
+    ? all(db, `SELECT * FROM invoices WHERE institute_id=? AND installment_plan_id=?
+        ${notDeleted(db, 'invoices')} ORDER BY installment_no`, instituteId, planId)
+    : [];
+  const billed = invoices.filter((i) => i.status !== 'Cancelled')
+    .reduce((s, i) => s + invoiceNet(i), 0);
+  const paid = invoices.reduce((s, i) => s + Number(i.paid ?? 0), 0);
+  return { plan, invoices, billed, paid, due: Math.max(billed - paid, 0),
+    paidInstallments: invoices.filter((i) => i.status === 'Paid').length,
+    totalInstallments: invoices.length };
+}
+/** Cancel only unpaid installments; collected money is never touched. */
+export function cancelInstallmentPlan(db: Db, instituteId: string, planId: string,
+  opts: { date?: string; reason?: string } = {}) {
+  requireInstitute(instituteId);
+  const progress = installmentPlanProgress(db, instituteId, planId);
+  return financeTx(db, () => {
+    const cancelled: string[] = [], kept: string[] = [];
+    for (const inv of progress.invoices) {
+      if (inv.status === 'Cancelled') continue;
+      if (Number(inv.paid ?? 0) > 0) { kept.push(String(inv.id)); continue; }
+      cancelInvoice(db, String(inv.id), { date: opts.date, reason: opts.reason ?? 'Installment plan cancelled' });
+      cancelled.push(String(inv.id));
+    }
+    update(db, 'installment_plans', planId, { status: 'Cancelled' });
+    return { planId, cancelled, keptPaid: kept,
+      note: 'Paid installments stay billed and collected; only unpaid ones were cancelled' };
+  });
+}
+
+// --- 11. Scholarship schemes ------------------------------------------------
+/**
+ * Discount (paisa) an active scholarship award gives on one invoice amount.
+ * Date-gated: an expired award stops discounting new invoices only; invoices
+ * already billed keep their discount (history is never rewritten).
+ */
+export function scholarshipDiscountFor(db: Db, instituteId: string,
+  studentId: string, amount: number, date: string): number {
+  if (!hasTable(db, 'scholarship_awards') || !hasTable(db, 'scholarships')) return 0;
+  const awards = all(db, `SELECT a.*, s.value_type, s.value_pct, s.value_amount AS scheme_amount,
+      s.status AS scheme_status
+    FROM scholarship_awards a JOIN scholarships s ON s.id=a.scholarship_id
+    WHERE a.institute_id=? AND a.student_id=? AND COALESCE(a.status,'Active')='Active'
+      ${notDeleted(db, 'scholarship_awards', 'a')}`, instituteId, studentId)
+    .filter((a) => String(a.scheme_status ?? 'Active') === 'Active'
+      && (!a.start_date || String(a.start_date).slice(0, 10) <= date)
+      && (!a.end_date || String(a.end_date).slice(0, 10) >= date));
+  let best = 0;
+  for (const a of awards) {
+    const value = a.value_type === 'Fixed Amount'
+      ? Math.min(Number(a.scheme_amount ?? a.value_amount ?? 0), amount)
+      : Math.round((amount * Math.min(Math.max(Number(a.value_pct ?? 0), 0), 100)) / 100);
+    best = Math.max(best, value);
+  }
+  return Math.min(best, amount);
+}
+export function awardScholarship(db: Db, instituteId: string, input: {
+  student_id: string; scholarship_id: string; enrollment_id?: string | null;
+  approved_by?: string; reference_fee?: number; start_date?: string;
+  end_date?: string; notes?: string;
+}): Row {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  if (!hasTable(db, 'scholarships') || !hasTable(db, 'scholarship_awards')) {
+    throw new Error('scholarship tables are not available');
+  }
+  const scheme = getRow(db, 'scholarships', input.scholarship_id);
+  if (!scheme || String(scheme.institute_id) !== instituteId) {
+    throw new Error(`scholarship scheme not found: ${input.scholarship_id}`);
+  }
+  if (String(scheme.status ?? 'Active') !== 'Active') throw new Error('scholarship scheme is not active');
+  const student = getRow(db, 'students', input.student_id);
+  if (hasTable(db, 'students') && (!student || String(student.institute_id) !== instituteId)) {
+    throw new Error(`student not found: ${input.student_id}`);
+  }
+  const active = all(db, `SELECT * FROM scholarship_awards
+    WHERE institute_id=? AND scholarship_id=? AND COALESCE(status,'Active')='Active'
+      ${notDeleted(db, 'scholarship_awards')}`, instituteId, input.scholarship_id);
+  if (active.some((a) => String(a.student_id) === String(input.student_id))) {
+    throw new Error('student already holds an active award from this scheme');
+  }
+  const maxRecipients = Number(scheme.max_recipients ?? 0);
+  if (maxRecipients > 0 && active.length >= maxRecipients) {
+    throw new Error(`scholarship cap reached (${maxRecipients} recipients)`);
+  }
+  const referenceFee = paisa0(input.reference_fee, 'reference_fee');
+  const valueAmount = scheme.value_type === 'Fixed Amount'
+    ? Number(scheme.value_amount ?? 0)
+    : Math.round((referenceFee * Math.min(Math.max(Number(scheme.value_pct ?? 0), 0), 100)) / 100);
+  const budgetCap = Number(scheme.budget_cap ?? 0);
+  if (budgetCap > 0) {
+    if (scheme.value_type !== 'Fixed Amount' && referenceFee <= 0) {
+      throw new Error('reference_fee is required to check a percent scholarship against its budget cap');
+    }
+    const committed = active.reduce((s, a) => s + Number(a.value_amount ?? 0), 0);
+    if (committed + valueAmount > budgetCap) {
+      throw new Error('scholarship budget cap would be exceeded');
+    }
+  }
+  return insert(db, 'scholarship_awards', { institute_id: instituteId,
+    student_id: input.student_id, scholarship_id: input.scholarship_id,
+    enrollment_id: input.enrollment_id ?? null, approved_by: input.approved_by ?? null,
+    reference_fee: referenceFee, value_amount: valueAmount,
+    start_date: input.start_date ? assertDate(input.start_date, 'start_date')
+      : scheme.valid_from ?? today(),
+    end_date: input.end_date ? assertDate(input.end_date, 'end_date') : scheme.valid_to ?? null,
+    status: 'Active', notes: input.notes ?? null });
+}
+export function scholarshipRenewals(db: Db, instituteId: string,
+  opts: { asOf?: string; withinDays?: number } = {}) {
+  requireInstitute(instituteId); ensureFinanceTables(db);
+  const asOf = assertDate(opts.asOf || today(), 'asOf');
+  const within = Math.max(Number(opts.withinDays ?? 30), 0);
+  const horizon = new Date(Date.parse(asOf) + within * 86400000).toISOString().slice(0, 10);
+  const awards = hasTable(db, 'scholarship_awards')
+    ? all(db, `SELECT a.*, s.name AS scheme_name, st.name AS student_name
+        FROM scholarship_awards a
+        LEFT JOIN scholarships s ON s.id=a.scholarship_id
+        LEFT JOIN students st ON st.id=a.student_id
+        WHERE a.institute_id=? AND COALESCE(a.status,'Active')='Active'
+          ${notDeleted(db, 'scholarship_awards', 'a')} ORDER BY a.end_date`, instituteId)
+    : [];
+  return { asOf, withinDays: within,
+    expiring: awards.filter((a) => a.end_date
+      && String(a.end_date).slice(0, 10) >= asOf && String(a.end_date).slice(0, 10) <= horizon),
+    alreadyExpired: awards.filter((a) => a.end_date && String(a.end_date).slice(0, 10) < asOf) };
+}
+export function expireScholarshipAwards(db: Db, instituteId: string,
+  opts: { asOf?: string } = {}) {
+  requireInstitute(instituteId);
+  const asOf = assertDate(opts.asOf || today(), 'asOf');
+  if (!hasTable(db, 'scholarship_awards')) return { asOf, expired: 0 };
+  const rows = all(db, `SELECT id FROM scholarship_awards
+    WHERE institute_id=? AND COALESCE(status,'Active')='Active'
+      AND end_date IS NOT NULL AND end_date<?${notDeleted(db, 'scholarship_awards')}`,
+    instituteId, asOf);
+  for (const r of rows) update(db, 'scholarship_awards', String(r.id), { status: 'Expired' });
+  return { asOf, expired: rows.length };
+}
+
+// --- Service fees (transport / hostel / model test) via normal invoices ----
+export function chargeStudentFee(db: Db, instituteId: string, input: {
+  student_id: string; enrollment_id?: string | null; category: string;
+  amount: number; period?: string | null; due_date?: string | null;
+  branch_id?: string | null; date?: string; notes?: string;
+}) {
+  requireInstitute(instituteId);
+  if (!String(input.category ?? '').trim()) throw new Error('category is required');
+  return createInvoice(db, { institute_id: instituteId, student_id: input.student_id,
+    enrollment_id: input.enrollment_id ?? null, category: input.category,
+    period: input.period ?? (input.due_date ? input.due_date.slice(0, 7) : today().slice(0, 7)),
+    amount: assertPaisa(input.amount, 'amount'), due_date: input.due_date ?? null,
+    branch_id: input.branch_id ?? null, date: input.date || today(),
+    notes: input.notes ?? undefined });
+}
+
 // ------------------------------------------------------------- bound facade
 /** Bound API for service.ts dispatch: const finance = createFinance(db). */
 export function createFinance(db: Db) {
@@ -1438,6 +1766,17 @@ export function createFinance(db: Db) {
     financeSummary: (instituteId: string, opts?: { period?: string; asOf?: string }) => financeSummary(db, instituteId, opts),
     dailyClosing: (instituteId: string, date: string, opts?: Parameters<typeof dailyClosing>[3]) => dailyClosing(db, instituteId, date, opts),
     reconcile: (instituteId: string) => reconcile(db, instituteId),
+    defaulterList: (instituteId: string, opts?: { asOf?: string; branch_id?: string }) => defaulterList(db, instituteId, opts),
+    logFeeFollowup: (instituteId: string, input: Parameters<typeof logFeeFollowup>[2]) => logFeeFollowup(db, instituteId, input),
+    createInstallmentPlan: (instituteId: string, input: Parameters<typeof createInstallmentPlan>[2]) => createInstallmentPlan(db, instituteId, input),
+    installmentPlanProgress: (instituteId: string, input: { planId?: string; plan_id?: string; id?: string }) =>
+      installmentPlanProgress(db, instituteId, String(input.planId ?? input.plan_id ?? input.id ?? '')),
+    cancelInstallmentPlan: (instituteId: string, input: { planId?: string; plan_id?: string; id?: string; date?: string; reason?: string }) =>
+      cancelInstallmentPlan(db, instituteId, String(input.planId ?? input.plan_id ?? input.id ?? ''), input),
+    awardScholarship: (instituteId: string, input: Parameters<typeof awardScholarship>[2]) => awardScholarship(db, instituteId, input),
+    scholarshipRenewals: (instituteId: string, opts?: { asOf?: string; withinDays?: number }) => scholarshipRenewals(db, instituteId, opts),
+    expireScholarshipAwards: (instituteId: string, opts?: { asOf?: string }) => expireScholarshipAwards(db, instituteId, opts),
+    chargeStudentFee: (instituteId: string, input: Parameters<typeof chargeStudentFee>[2]) => chargeStudentFee(db, instituteId, input),
     postLedger: (instituteId: string, date: string, refType: string, refId: string, lines: LedgerLine[]) =>
       postLedger(db, instituteId, date, refType, refId, lines),
   };

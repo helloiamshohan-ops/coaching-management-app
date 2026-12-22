@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, Pencil, Trash2, Eye, Download, Upload, RefreshCw, ArrowUp, ArrowDown, X } from 'lucide-react';
+import { Plus, Search, Pencil, Trash2, Eye, Download, Upload, RefreshCw, ArrowUp, ArrowDown, X, Rows3, Rows2 } from 'lucide-react';
 import { call, callAny, downloadText, listEntity, toCsv, type Row } from '../api';
 import { useLang, toPaisa, toTaka } from '../i18n';
 import type { Entity, Field } from '../../shared/entities';
 import { Empty, ErrorBox, FieldInput, Modal, Pagination, Spinner, entityLabel, useApp, useRefLabels, clearRefCache } from './ui';
+import '../pages/pages.css';
 
 const HIDDEN_COLS = new Set(['logo', 'question_ids', 'answers', 'rules', 'options', 'explanation', 'description', 'instructions', 'body']);
 
@@ -55,6 +56,15 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState(initialSearch);
+  const [searchText, setSearchText] = useState(initialSearch);
+  const [density, setDensityState] = useState<'comfortable' | 'compact'>(() => {
+    try { return localStorage.getItem('merqo-cm.density') === 'compact' ? 'compact' : 'comfortable'; }
+    catch { return 'comfortable'; }
+  });
+  const setDensity = (d: 'comfortable' | 'compact') => {
+    setDensityState(d);
+    try { localStorage.setItem('merqo-cm.density', d); } catch { /* ignore */ }
+  };
   const [filters, setFilters] = useState<Row>({});
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'id', dir: 'desc' });
   const [loading, setLoading] = useState(true);
@@ -94,9 +104,10 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   }, [entity.key, page, pageSize, search, filters, sort]); // eslint-disable-line
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setPage(1); setSearch(initialSearch); setFilters({}); }, [entity.key]); // eslint-disable-line
+  useEffect(() => { setPage(1); setSearch(initialSearch); setSearchText(initialSearch); setFilters({}); }, [entity.key]); // eslint-disable-line
 
   const onSearch = (v: string) => {
+    setSearchText(v);
     clearTimeout(searchTimer.current);
     searchTimer.current = setTimeout(() => { setSearch(v); setPage(1); }, 350);
   };
@@ -170,7 +181,7 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
   const canWrite = !app.readOnly && (app.can(entity.module, 'create') || app.can(entity.module, 'manage'));
 
   return (
-    <div className="page">
+    <div className="page pg">
       <div className="page-head">
         <div>
           <h2>{entityLabel(entity, lang)}</h2>
@@ -191,34 +202,47 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
       <div className="toolbar card">
         <div className="search-box">
           <Search size={16} />
-          <input className="input" placeholder={`${t('search')}…`} defaultValue={initialSearch}
+          <input className="input" placeholder={`${t('search')}…`} value={searchText}
             onChange={e => onSearch(e.target.value)} />
         </div>
         {filterFields.map(f => (
           <label key={f.key} className="filter-item">
-            <span>{lang === 'bn' ? f.bn : f.en}</span>
             <select className="input" value={filters[f.key] ?? ''}
+              aria-label={lang === 'bn' ? f.bn : f.en}
               onChange={e => { setFilters({ ...filters, [f.key]: e.target.value }); setPage(1); }}>
-              <option value="">{t('all')}</option>
+              <option value="">{lang === 'bn' ? f.bn : f.en} — {t('all')}</option>
               {(f.options ?? []).map(o => <option key={o} value={o}>{ctx.opt(o)}</option>)}
             </select>
           </label>
         ))}
         {(search || Object.values(filters).some(Boolean)) && (
-          <button className="btn ghost small" onClick={() => { setSearch(''); setFilters({}); setPage(1); }}>
+          <button className="btn ghost small" onClick={() => { setSearch(''); setSearchText(''); setFilters({}); setPage(1); }}>
             <X size={14} />{t('clear')}</button>
         )}
+        <div className="pg-density" role="group" aria-label={lang === 'bn' ? 'ঘনত্ব' : 'Density'}>
+          <button type="button" className={density === 'comfortable' ? 'sel' : ''}
+            aria-pressed={density === 'comfortable'} onClick={() => setDensity('comfortable')}>
+            <Rows2 size={14} />{lang === 'bn' ? 'স্বস্তি' : 'Comfort'}</button>
+          <button type="button" className={density === 'compact' ? 'sel' : ''}
+            aria-pressed={density === 'compact'} onClick={() => setDensity('compact')}>
+            <Rows3 size={14} />{lang === 'bn' ? 'ঘন' : 'Compact'}</button>
+        </div>
       </div>
 
-      <div className="card table-card">
+      <div className="card table-card" data-pg-density={density}>
         {loading ? <Spinner /> : error ? <ErrorBox msg={error} onRetry={load} />
           : rows.length === 0 ? <Empty /> : (
             <div className="table-scroll">
-              <table className="table">
+              <table className="table pg-crud-table">
+                <colgroup>
+                  {columns.map((c, i) => <col key={c.key} className={i === 0 ? 'pg-col-first' : undefined} />)}
+                  <col className="pg-col-actions" />
+                </colgroup>
                 <thead>
                   <tr>
                     {columns.map(c => (
-                      <th key={c.key}>
+                      <th key={c.key} className={c.type === 'money' || c.type === 'number' ? 'pg-num' : undefined}
+                        title={lang === 'bn' ? c.bn : c.en}>
                         <button className="th-sort" onClick={() => toggleSort(c.key)}>
                           {lang === 'bn' ? c.bn : c.en}
                           {sort.key === c.key && (sort.dir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
@@ -232,9 +256,11 @@ export default function CrudPage({ entity, initialSearch = '' }: { entity: Entit
                   {rows.map(r => (
                     <tr key={r.id}>
                       {columns.map((c, i) => (
-                        <td key={c.key} className={i === 0 ? 'strong' : ''}>
+                        <td key={c.key}
+                          className={`${i === 0 ? 'strong' : ''} ${c.type === 'money' || c.type === 'number' ? 'pg-num' : ''}`}
+                          title={String(formatCell(c, r[c.key], ctx, refMaps))}>
                           {c.key === 'status' && r[c.key]
-                            ? <span className={`badge ${badgeTone(String(r[c.key]))}`}>{ctx.opt(r[c.key])}</span>
+                            ? <span className={`pg-pill ${badgeTone(String(r[c.key]))}`}>{ctx.opt(r[c.key])}</span>
                             : formatCell(c, r[c.key], ctx, refMaps)}
                         </td>
                       ))}
